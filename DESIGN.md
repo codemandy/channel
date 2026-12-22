@@ -51,11 +51,14 @@ heavy. Body text is muted and compact.
 The main page is the canonical channel view. View controls change the main page
 rather than opening a second nested browsing surface.
 
-- `ALL` shows every channel.
-- `ABC` sorts alphabetically and toggles ascending/descending order.
-- `NEWEST` sorts by channel update time.
-- Category names filter the main page directly.
-- The live search filters visible channel cards as the user types.
+- One search field, in the top bar. On the main page typing filters the channel
+  cards; Enter searches the whole archive and the museums.
+- One row of tabs: `All`, `Favorites` and the categories. A tab keeps the sorting.
+- `Sort` steps through A–Z, Z–A and Newest. `Select` starts selecting channels.
+- The favorite channels are links under the tabs, without a label.
+- The menu is in sentence case. Only what is used all the time is visible: the
+  form for a new channel opens from its button, and the update button appears
+  only when there is an update.
 
 ## Components
 
@@ -84,8 +87,9 @@ modal open in a new tab.
 
 ### Editing
 
-On the main page, local editing is grouped in one `EDITING` area for creating
-channels and categories. These operations affect the local archive only.
+`+ New channel` in the main page's top bar opens a form under it. A category
+that doesn't exist yet is created with the channel. This affects the local
+archive only.
 
 ### Channel Header
 

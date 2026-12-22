@@ -17,7 +17,7 @@ from email.parser import BytesParser
 from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 import museums
 from museums import fold
@@ -121,7 +121,7 @@ SELECTION_SCRIPT = r"""<script>
     document.body.classList.toggle('selecting', selecting);
     if (toggle) {
       toggle.setAttribute('aria-pressed', String(selecting));
-      toggle.textContent = selecting ? 'DONE SELECTING' : `SELECT ${kind.toUpperCase()}`;
+      toggle.textContent = kind === 'channels' ? (selecting ? 'Done' : 'Select') : (selecting ? 'DONE SELECTING' : 'SELECT BLOCKS');
     }
   };
   const setSelecting = (on) => {
@@ -882,32 +882,31 @@ const museumSaver = (block) => {
 </script>"""
 
 
-def layout(title: str, body: str, query: str = "") -> str:
+def layout(title: str, body: str, query: str = "", action: str = "") -> str:
+    """The page around `body`. `action` is a page's own button at the end of the top bar."""
     return f"""<!doctype html><html lang='en'><head><meta charset='utf-8'>
 <meta name='viewport' content='width=device-width,initial-scale=1'>
 <title>{esc(title)} · CHANNEL</title><link rel='stylesheet' href='/style.css'></head>
-<body><header class='topbar'><a class='wordmark' href='/'>CHANNEL</a><form class='top-search' method='get' action='/search' role='search'><label class='sr-only' for='global-search'>Search artists and artworks</label><input id='global-search' name='q' type='search' value='{esc(query)}' placeholder='Search artists, artworks  /' autocomplete='off'></form><nav class='main-nav'><a href='/'>CHANNEL</a>{f"<a href='{HUB_URL}'>INNERCITY ↗</a>" if ONLINE else ""}<button class='update-button' id='update-button' type='button' hidden>CHECK FOR UPDATES</button></nav></header>
+<body><header class='topbar'><a class='wordmark' href='/'>CHANNEL</a><form class='top-search' method='get' action='/search' role='search'><label class='sr-only' for='global-search'>Search channels, artists and artworks</label><input id='global-search' name='q' type='search' value='{esc(query)}' placeholder='Search channels, artists, artworks' autocomplete='off'></form><nav class='main-nav'>{f"<a href='{HUB_URL}'>Innercity ↗</a>" if ONLINE else ""}<button class='update-button' id='update-button' type='button' hidden></button>{action}</nav></header>
 <main>{body}</main><div class='modal' id='post-modal' hidden role='dialog' aria-modal='true' aria-label='Post detail'>
 <div class='modal-backdrop' data-close-modal></div><section class='modal-panel'>
 <button class='modal-close' type='button' data-close-modal aria-label='Close post'>CLOSE ×</button>
 <div class='modal-zoom' role='group' aria-label='Image zoom' hidden><button type='button' data-zoom='out'>−</button><button type='button' data-zoom='reset' title='Reset zoom' aria-live='polite'>100%</button><button type='button' data-zoom='in'>+</button></div>
 <div id='modal-content'></div></section></div>
 <script>
-// Update button: only inside the Mac app, which answers through window.channelUpdate.
+// Update button: only inside the Mac app, which answers through window.channelUpdate,
+// and only when there is something to update. “Update CHANNEL…” in the CHANNEL menu always works.
 const updateButton = document.getElementById('update-button');
 const appBridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.channel;
 if (updateButton && appBridge) {{
-  updateButton.hidden = false;
-  const labels = {{ checking: 'CHECKING…', current: 'UP TO DATE', error: 'CAN’T CHECK', updating: 'UPDATING…' }};
   window.channelUpdate = (update) => {{
     updateButton.dataset.state = update.state;
-    updateButton.textContent = update.state === 'available' ? `UPDATE · ${{update.count}} NEW` : labels[update.state] || 'CHECK FOR UPDATES';
+    updateButton.hidden = !['available', 'updating'].includes(update.state);
+    updateButton.textContent = update.state === 'updating' ? 'Updating…' : `Update · ${{update.count}} new`;
     updateButton.title = update.detail || '';
   }};
   updateButton.addEventListener('click', () => {{
-    const state = updateButton.dataset.state;
-    if (state === 'checking' || state === 'updating') return;
-    appBridge.postMessage({{ action: state === 'available' ? 'update' : 'check' }});
+    if (updateButton.dataset.state === 'available') appBridge.postMessage({{ action: 'update' }});
   }});
   appBridge.postMessage({{ action: 'status' }});
 }}
@@ -1176,21 +1175,32 @@ document.querySelectorAll('[data-view-option]').forEach((button, index, buttons)
     buttons.forEach((other) => other.setAttribute('aria-pressed', String(other === button)));
   }});
 }});
-const liveSearch = document.getElementById('archive-search');
-const channelCount = document.getElementById('channel-count');
-if (liveSearch) {{
-  const cards = [...document.querySelectorAll('.channel-card')];
-  const total = cards.length;
-  liveSearch.addEventListener('input', () => {{
-    const term = liveSearch.value.trim().toLowerCase();
-    let visible = 0;
-    cards.forEach((card) => {{
-      const match = !term || card.textContent.toLowerCase().includes(term);
-      card.hidden = !match;
-      if (match) visible += 1;
-    }});
-    if (channelCount) channelCount.textContent = `${{visible}} of ${{total}} channels`;
-  }});
+// On the main page the search field filters the channels while you type; Enter searches everything.
+const channelGrid = document.querySelector('.channel-grid[data-select-kind="channels"]');
+if (channelGrid) {{
+  const field = document.getElementById('global-search');
+  const cards = [...channelGrid.querySelectorAll('.channel-card')];
+  const none = document.getElementById('no-match');
+  const filter = () => {{
+    const term = field.value.trim().toLowerCase();
+    cards.forEach((card) => {{ card.hidden = Boolean(term) && !card.textContent.toLowerCase().includes(term); }});
+    none.hidden = !term || cards.some((card) => !card.hidden);
+    channelGrid.hidden = !none.hidden;
+  }};
+  field.addEventListener('input', filter);
+  // Going back to this page can bring the typed text back without an input event.
+  window.addEventListener('pageshow', filter);
+}}
+const newChannel = document.getElementById('new-channel');
+if (newChannel) {{
+  const form = document.getElementById('new-channel-form');
+  const show = (open) => {{
+    form.hidden = !open;
+    newChannel.setAttribute('aria-expanded', String(open));
+    if (open) {{ window.scrollTo(0, 0); form.elements.title.focus(); }} else newChannel.focus();
+  }};
+  newChannel.addEventListener('click', () => show(form.hidden));
+  form.addEventListener('keydown', (event) => {{ if (event.key === 'Escape') {{ event.stopPropagation(); show(false); }} }});
 }}
 </script>{ZOOM_SCRIPT}{SEARCH_SCRIPT}{MUSEUM_SCRIPT}{SELECTION_SCRIPT}{CHANNEL_SCRIPT}</body></html>"""
 
@@ -1467,7 +1477,7 @@ def thumbnail(source: Path, content_type: str) -> Path:
 def select_button(kind: str) -> str:
     if READ_ONLY:
         return ""
-    return f"<button class='select-button' type='button' data-select-toggle aria-pressed='false'>SELECT {kind.upper()}</button>"
+    return f"<button class='select-button' type='button' data-select-toggle aria-pressed='false'>{'Select' if kind == 'channels' else 'SELECT BLOCKS'}</button>"
 
 
 def selection_bar(kind: str) -> str:
@@ -1638,8 +1648,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.add_block(values)
             elif self.path == "/save-artwork":
                 self.save_artwork(values)
-            elif self.path == "/create-category":
-                self.create_category(values)
             elif self.path == "/remove-block":
                 self.remove_block(values)
             elif self.path == "/connect-block":
@@ -1729,15 +1737,6 @@ class Handler(BaseHTTPRequestHandler):
         connection.commit()
         connection.close()
         self.send_json({"title": channel["title"], "description": channel["description"] or "", "category": channel["category"] or ""})
-
-    def create_category(self, values: dict[str, list[str]]) -> None:
-        category = form_value(values, "category")
-        if category:
-            connection = db()
-            connection.execute("INSERT OR IGNORE INTO categories(name) VALUES (?)", (category,))
-            connection.commit()
-            connection.close()
-        self.redirect("/view")
 
     def create_block(self, values: dict[str, list[str]]) -> None:
         channel_id = int(form_value(values, "channel_id"))
@@ -2219,22 +2218,35 @@ class Handler(BaseHTTPRequestHandler):
 
         cards = "".join(f"<a class='channel-card' href='/channel/{row['id']}' {drag(row['id'])}><span class='eyebrow category-chip' data-category-link data-category-url='/?sort=category&direction=asc&category={quote(row['category'] or '')}'>{'★ ' if row['favorite'] else ''}{esc(row['category'] or 'UNCATEGORIZED').upper()} · {row['block_count']} BLOCKS</span><h2>{title_markup(row['title'] or row['slug'])}</h2><p>{esc(row['description'])}</p></a>" for row in channels)
         empty = '<div class="notice">No favorite channels yet. Star a channel in the Mac app to show it here.</div>' if ONLINE else '<div class="notice">No channels imported yet.</div>'
-        filtered = bool(category or favorites_only)
-        favorites_param = "&favorites=1" if favorites_only else ""
-        next_abc_direction = "desc" if sort == "abc" and direction == "ASC" else "asc"
-        abc_arrow = "↓" if sort == "abc" and direction == "DESC" else "↑"
-        show_tabs = f"<a class='{('active' if not filtered else '')}' href='/view?sort={sort if sort != 'category' else 'abc'}&direction={direction.lower()}'>ALL</a><a class='{('active' if favorites_only else '')}' href='/view?sort={sort if sort != 'category' else 'abc'}&direction={direction.lower()}&favorites=1'>FAVORITES</a>"
-        sort_tabs = f"<a class='{('active' if sort == 'abc' else '')}' href='/view?sort=abc&direction={next_abc_direction}{favorites_param}'>A–Z {abc_arrow}</a><a class='{('active' if sort == 'newest' else '')}' href='/view?sort=newest&direction=desc{favorites_param}'>NEWEST</a>"
-        favorite_links = "".join(f"<a href='/channel/{row['id']}'>{title_markup(row['title'] or row['slug'])}</a>" for row in favorites) or "<em>Star a channel to pin it here</em>"
-        category_links = "".join(f"<a class='{('active' if row['name'] == category else '')}' href='/?sort=category&direction=asc&category={quote(row['name'])}'>{esc(row['name'])}</a>" for row in categories) or "<em>No categories yet</em>"
-        search = "<form method='get' action='/search' role='search' class='search-form'><label class='sr-only' for='archive-search'>Search archive</label><input id='archive-search' name='q' type='search' placeholder='Filter channels' autocomplete='off'><button type='submit'>SEARCH</button></form>"
-        # Online every channel is a favorite, so ALL/FAVORITES has nothing to choose between.
-        show_nav = "" if ONLINE else f"<nav class='view-tabs'>{show_tabs}</nav>"
-        controls = f"<div class='view-line'>{show_nav}<p class='view-label'>SORT</p><nav class='view-tabs'>{sort_tabs}</nav><p class='view-label channel-count' id='channel-count'>{len(channels)} channels</p>{select_button('channels')}{search}</div>"
-        rows = [("FAVORITES" if ONLINE else "SHOW", controls)] + ([] if ONLINE else [("FAVORITES", f"<div class='favorite-links'>{favorite_links}</div>")]) + [("CATEGORIES", f"<div class='category-links'>{category_links}</div>")]
-        view = "<section class='view-panel'>" + "".join(f"<div class='view-row'><p class='view-label'>{label}</p>{content}</div>" for label, content in rows) + "</section>"
-        create = "" if READ_ONLY else "<section class='editor-panel'><p class='eyebrow'>EDITING</p><div class='editing-actions'><form method='post' action='/create-channel' class='editor-form'><input name='title' placeholder='New channel title' required><input name='description' placeholder='Description'><input name='category' placeholder='Category'><button type='submit'>CREATE CHANNEL</button></form><form method='post' action='/create-category' class='category-form'><input name='category' placeholder='New category' required><button type='submit'>CREATE CATEGORY</button></form></div></section>"
-        self.send_html(layout("Channels", f"{view}{create}<section class='channel-grid' data-select-kind='channels'>{cards or empty}</section>{selection_bar('channels')}"))
+        newest = sort == "newest"
+        descending = direction == "DESC"
+
+        def address(**changes: str) -> str:
+            """This view with the given parts changed, so a tab keeps the sorting and the other way round."""
+            parts = {"sort": "newest" if newest else "abc", "direction": direction.lower(), "category": category, "favorites": "1" if favorites_only else ""} | changes
+            return "/?" + esc(urlencode({key: value for key, value in parts.items() if value}))
+
+        def tab(label: str, active: bool, **changes: str) -> str:
+            current = " class='active' aria-current='page'" if active else ""
+            return f"<a{current} href='{address(**changes)}'>{esc(label)}</a>"
+
+        # Online every channel is a favorite, so there is no Favorites tab or row.
+        tabs = tab("All", not category and not favorites_only, category="", favorites="")
+        tabs += "" if ONLINE else tab("Favorites", favorites_only, category="", favorites="1")
+        tabs += "".join(tab(row["name"], row["name"] == category, category=row["name"], favorites="") for row in categories)
+        # One link that steps through the three orders.
+        label, following = ("Newest", ("abc", "asc")) if newest else ("Z–A", ("newest", "desc")) if descending else ("A–Z", ("abc", "desc"))
+        sorting = f"<a class='sort-link' href='{address(sort=following[0], direction=following[1])}' title='Change the order'>Sort: {label}</a>"
+        view = f"<section class='main-menu'><nav class='menu-tabs' aria-label='Channels'>{tabs}</nav><div class='menu-tools'>{sorting}{select_button('channels')}</div></section>"
+        if favorites and not ONLINE:
+            view += "<nav class='favorite-links' aria-label='Favorite channels'>" + "".join(f"<a href='/channel/{row['id']}'>{title_markup(row['title'] or row['slug'])}</a>" for row in favorites) + "</nav>"
+        action = create = ""
+        if not READ_ONLY:
+            action = "<button class='new-channel' id='new-channel' type='button' aria-expanded='false' aria-controls='new-channel-form'>+ New<span> channel</span></button>"
+            options = "".join(f"<option value='{esc(row['name'])}'></option>" for row in categories)
+            create = f"<form method='post' action='/create-channel' class='new-channel-form' id='new-channel-form' hidden><input name='title' placeholder='Channel name' aria-label='Channel name' autocomplete='off' required><input name='description' placeholder='Description' aria-label='Description' autocomplete='off'><input name='category' placeholder='Category, new or existing' aria-label='Category' list='category-names' autocomplete='off'><datalist id='category-names'>{options}</datalist><button type='submit'>Create</button></form>"
+        none = "<div class='notice' id='no-match' hidden>No channel here matches. Press Enter to search artists and artworks.</div>"
+        self.send_html(layout("Channels", f"{create}{view}<section class='channel-grid' data-select-kind='channels'>{cards or empty}</section>{none}{selection_bar('channels')}", action=action))
 
     def view(self, query_string: str) -> None:
         self.redirect("/?" + query_string if query_string else "/")

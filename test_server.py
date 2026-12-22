@@ -255,6 +255,24 @@ class SearchTest(ServerTestCase):
             self.assertEqual(self.found(query), ["a"], query)
         self.assertEqual(self.found("local archive"), [])
 
+    def test_menu_tabs_keep_the_sorting_and_create_makes_the_category(self):
+        def page(path):
+            with urlopen(self.base + path) as response:
+                return response.read().decode()
+
+        self.post("/create-channel", {"title": "Wool", "category": "Art & craft"})
+        self.post("/create-channel", {"title": "Steel", "category": "Metal"})
+        start = page("/")
+        self.assertIn("<a class='active' aria-current='page' href='/?sort=abc&amp;direction=asc'>All</a>", start)
+        self.assertIn(">Metal</a>", start)
+        self.assertIn("<option value='Metal'>", start)
+        self.assertIn("href='/?sort=abc&amp;direction=desc' title='Change the order'>Sort: A–Z</a>", start)
+        craft = page("/?sort=newest&direction=desc&category=Art+%26+craft")
+        self.assertIn("<h2>Wool</h2>", craft)
+        self.assertNotIn("<h2>Steel</h2>", craft)
+        self.assertIn("href='/?sort=newest&amp;direction=desc&amp;category=Metal'>Metal</a>", craft)
+        self.assertIn("href='/?sort=abc&amp;direction=asc&amp;category=Art+%26+craft' title='Change the order'>Sort: Newest</a>", craft)
+
     def test_name_matches_come_first_and_channels_are_listed_and_linked(self):
         home = self.channel("Trockel")
         self.block(home, "Untitled wool")
