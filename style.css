@@ -287,3 +287,11 @@ body.is-adding { cursor: progress; }
 .show-card em:empty { display: none; }
 .show-card:hover strong { background: var(--accent); }
 .museum-status + .show-grid:empty { display: none; }
+/* The exhibition under a picture opened from the search results. */
+.modal-show { max-width: 720px; margin: 34px auto 0; padding-top: 22px; border-top: 1px solid var(--line); }
+.modal-show h2 { margin: 8px 0; font-size: 26px; letter-spacing: -.04em; overflow-wrap: anywhere; }
+.show-facts p { margin: 3px 0; color: var(--muted); font-size: 13px; line-height: 1.4; }
+.show-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; margin-top: 18px; }
+.show-thumbs button { padding: 0; border: 0; aspect-ratio: 4 / 3; background: #e9e9e3; overflow: hidden; cursor: pointer; }
+.show-thumbs img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.show-thumbs button:hover, .show-thumbs button[aria-current] { outline: 2px solid var(--ink); outline-offset: 1px; }

@@ -28,8 +28,8 @@ searches the published favorites only.
 Below your own results, the page searches outside the archive (`museums.py`):
 
 - **Exhibitions** from Contemporary Art Library, which includes everything
-  Contemporary Art Daily has published. A show opens as a page with all its
-  pictures. They seldom name the work, and in group shows not the artist either.
+  Contemporary Art Daily has published. Clicking one opens its picture, with
+  the exhibition's details and other pictures underneath. They seldom name the work, and in group shows not the artist either.
 - **Museums**: MoMA, SMK, the Art Institute of Chicago, the V&A and The Met,
   only works with a picture. MoMA has no search, so the Mac downloads its open
   collection list (80 MB) on the first search and renews it monthly

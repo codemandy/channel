@@ -759,6 +759,71 @@ if (showResults) {
     more.addEventListener('click', () => { grid.classList.add('is-open'); more.hidden = true; });
   }).catch(() => { status.textContent = 'Could not reach Contemporary Art Library. Check the internet connection and search again.'; });
 }
+// A picture among the exhibitions opens in the modal, with its exhibition underneath:
+// the details and every picture. The arrows then step through that exhibition.
+const placeShow = (block) => {
+  const { blocks, section } = openedShow;
+  modalContent.append(section);
+  section.querySelectorAll('.show-thumbs button').forEach((button, index) => button.toggleAttribute('aria-current', blocks[index] === block));
+  modal.querySelector('.modal-panel').scrollTop = 0;
+};
+const showSection = (page, blocks, address) => {
+  const section = document.createElement('section');
+  section.className = 'modal-show';
+  section.innerHTML = "<p class='eyebrow'>EXHIBITION</p><h2></h2><div class='show-facts'></div><p class='block-channels'><a>OPEN AS A PAGE</a></p><div class='show-thumbs'></div>";
+  section.querySelector('h2').textContent = page.querySelector('.hero h1').textContent;
+  section.querySelector('.show-facts').append(...[...page.querySelectorAll('.hero h1 ~ p')].filter((line) => line.textContent && !line.matches('.block-channels')).map((line) => document.importNode(line, true)));
+  section.querySelector('a').href = address;
+  blocks.forEach((block, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('aria-label', `Picture ${index + 1} of ${blocks.length}`);
+    const image = new Image();
+    image.loading = 'lazy';
+    image.referrerPolicy = 'no-referrer';
+    image.alt = '';
+    image.src = block.querySelector('img').getAttribute('src');
+    button.append(image);
+    button.addEventListener('click', () => openBlock(block));
+    section.querySelector('.show-thumbs').append(button);
+  });
+  return section;
+};
+const openShow = async (card) => {
+  const cover = card.querySelector('img').getAttribute('src');
+  // The clicked picture shows at once, while the exhibition is fetched.
+  const waiting = document.createElement('article');
+  waiting.className = 'block';
+  waiting.innerHTML = "<div class='block-visual'><img alt='' referrerpolicy='no-referrer'></div><p class='museum-artist'></p><p class='museum-details' role='status'>Opening the exhibition…</p>";
+  waiting.querySelector('img').src = cover;
+  waiting.querySelector('.museum-artist').textContent = card.querySelector('strong').textContent;
+  const opening = { blocks: [waiting] };
+  openedShow = opening;
+  currentBlock = waiting;
+  showClone(waiting);
+  try {
+    const response = await fetch(card.href);
+    if (!response.ok) throw new Error();
+    const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+    const blocks = [...page.querySelectorAll('.museum-work')].map((block) => document.importNode(block, true));
+    if (!blocks.length) throw new Error();
+    if (openedShow !== opening) return; // closed, or another one opened, in the meantime
+    // The cover is one of the pictures; the Library numbers them in the address.
+    const number = (address) => (address.match(/\/image\/(\d+)\//) || [])[1];
+    const first = blocks.find((block) => number(block.querySelector('img').getAttribute('src')) === number(cover)) || blocks[0];
+    openedShow = { blocks, section: showSection(page, blocks, card.href) };
+    openBlock(first);
+  } catch (error) {
+    if (openedShow === opening) waiting.querySelector('.museum-details').textContent = 'Could not open the exhibition. Try again in a moment.';
+  }
+};
+document.addEventListener('click', (event) => {
+  const card = event.target.closest('.show-card');
+  // With ⌘, shift or ctrl it's an ordinary link to the exhibition's page.
+  if (!card || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  openShow(card);
+});
 const museumResults = document.getElementById('museum-results');
 const loadMuseums = async (page = 1, tries = 0) => {
   const status = museumResults.querySelector('.museum-status');
@@ -849,7 +914,9 @@ if (updateButton && appBridge) {{
 const readOnly = {'true' if READ_ONLY else 'false'};
 const modal = document.getElementById('post-modal');
 const modalContent = document.getElementById('modal-content');
-const closeModal = () => {{ modalZoom.reset(); modalContent.querySelector(':focus')?.blur(); modal.hidden = true; modalContent.replaceChildren(); document.body.classList.remove('modal-open'); }};
+// The exhibition shown under the open picture: {{ blocks, section }}, or null.
+let openedShow = null;
+const closeModal = () => {{ openedShow = null; modalZoom.reset(); modalContent.querySelector(':focus')?.blur(); modal.hidden = true; modalContent.replaceChildren(); document.body.classList.remove('modal-open'); }};
 document.addEventListener('click', (event) => {{
   const close = event.target.closest('[data-close-modal]');
   if (close) {{ closeModal(); return; }}
@@ -863,6 +930,7 @@ document.addEventListener('click', (event) => {{
 let currentBlock = null;
 const openBlock = (block) => {{
   currentBlock = block;
+  if (openedShow && !openedShow.blocks.includes(block)) openedShow = null;
   const clone = block.cloneNode(true);
   // A draggable clone would start a drag instead of letting you select text in the fields.
   clone.removeAttribute('draggable');
@@ -889,6 +957,7 @@ const openBlock = (block) => {{
   if (block.dataset.museum) clone.append(museumSaver(block));
   else clone.append(titleEditor(block, clone), linkEditor(block), noteEditor(block, clone));
   showClone(clone);
+  if (openedShow) placeShow(block);
   // The grid thumbnail shows instantly; the full image replaces it once decoded.
   const image = clone.querySelector('img[data-full]');
   if (image) {{
@@ -991,7 +1060,7 @@ window.channelAt = (x, y) => {{
   const target = (element && element.closest('[data-drop-channel]')) || pageChannel;
   return target ? target.dataset.dropChannel : '';
 }};
-const visibleBlocks = () => [...document.querySelectorAll('main .block')].filter((block) => block.offsetParent !== null);
+const visibleBlocks = () => openedShow ? openedShow.blocks : [...document.querySelectorAll('main .block')].filter((block) => block.offsetParent !== null);
 const showClone = (clone) => {{
   modalZoom.reset();
   modalContent.replaceChildren(clone);

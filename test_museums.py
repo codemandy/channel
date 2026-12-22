@@ -139,6 +139,10 @@ class SearchPageTest(ServerTestCase):
         self.assertEqual(self.get("/exhibition/solo-10").count("class='block museum-work'"), 2)
         self.assertIn("Photo: N", self.get("/exhibition/solo-10"))
         self.assertEqual(self.museums.work("cal:10/2").artist, "Ull Hohn")
+        # The search page opens a show from this page: its heading, facts and pictures.
+        page = self.get("/exhibition/solo-10")
+        self.assertRegex(page, r"class='hero compact'>.*<h1 class='search-title'>Revisions</h1><p>Ull Hohn</p>")
+        self.assertIn("class='show-card' href='/exhibition/solo-10'", json.loads(self.get("/show-search", q="ull hohn"))["cards"])
         group = self.museums.work("cal:11/1")
         self.assertEqual((group.artist, "Tom Burr" in group.medium), ("", True))
         with self.assertRaises(HTTPError) as caught:
