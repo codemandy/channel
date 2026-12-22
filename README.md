@@ -25,6 +25,21 @@ accents (`moller` finds `Møller`). Are.na has no artist field, so an artist is
 found where their name is written: usually a channel or block name. Online it
 searches the published favorites only.
 
+Below your own results, the page searches outside the archive (`museums.py`):
+
+- **Exhibitions** from Contemporary Art Library, which includes everything
+  Contemporary Art Daily has published. A show opens as a page with all its
+  pictures. They seldom name the work, and in group shows not the artist either.
+- **Museums**: MoMA, SMK, the Art Institute of Chicago, the V&A and The Met,
+  only works with a picture. MoMA has no search, so the Mac downloads its open
+  collection list (80 MB) on the first search and renews it monthly
+  (`moma.db`, a cache). Online, MoMA is left out.
+
+Open a picture to save it to a channel, with artist, title, year and source.
+Until then it is shown straight from the museum's site. Your search words are
+sent to these sites. Contemporary Art Library has no official API: this uses the
+address its own search page calls, which may change.
+
 In a post, click the image to see it at its own pixels (2x for a small one),
 pinch or ⌘/ctrl-scroll to zoom, and drag or scroll to move around. `+`, `-`
 and `0` work too, and `Escape` zooms out before it closes.

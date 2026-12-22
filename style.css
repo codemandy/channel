@@ -255,3 +255,35 @@ body.is-adding { cursor: progress; }
 /* A few matching channels shouldn't leave the grid's rule colour showing in the empty cells. */
 .search-heading + .channel-grid { gap: 12px; background: transparent; border: 0; }
 .search-heading + .channel-grid .channel-card { border: 1px solid var(--line); }
+
+/* Artworks from museums, under the archive's own search results. */
+.museum-status { margin: 12px 0 0; color: var(--muted); font-size: 13px; }
+.museum-artists { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.museum-artists:empty, .museum-saved:empty, .museum-details:empty { display: none; }
+.museum-artists a { border: 1px solid var(--line); padding: 7px 9px; font-size: 12px; }
+.museum-artists a:hover { background: var(--accent); }
+.museum-artists span { color: var(--muted); }
+.museum-artist { margin: 0 0 2px; font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
+.museum-artist a:hover { background: var(--accent); }
+.museum-details { margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.museum-more { display: block; margin: 28px auto 0; border: 1px solid var(--ink); background: transparent; padding: 10px 18px; font: 10px monospace; letter-spacing: .1em; cursor: pointer; }
+.museum-more[hidden] { display: none; }
+.museum-more:hover { background: var(--accent); }
+.museum-save { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 18px; font: 10px monospace; letter-spacing: .06em; }
+.museum-save:empty { display: none; }
+.museum-save label { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.museum-save select { max-width: 260px; border: 1px solid var(--line); background: transparent; padding: 8px; font: 12px Arial, Helvetica, sans-serif; color: var(--ink); }
+.museum-save button { border: 1px solid var(--ink); background: transparent; padding: 9px 12px; font: inherit; cursor: pointer; }
+.museum-save button:hover:not(:disabled) { background: var(--accent); }
+.museum-save p { margin: 0; color: var(--muted); }
+.show-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 24px 18px; margin-top: 12px; }
+.show-grid:not(.is-open) .show-card:nth-child(n + 13) { display: none; }
+.show-card { display: flex; flex-direction: column; gap: 3px; min-width: 0; color: var(--muted); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
+.show-picture { display: block; aspect-ratio: 4 / 3; background: #e9e9e3; overflow: hidden; }
+.show-picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.show-label { padding: 6px 0 2px; font: 9px monospace; letter-spacing: .04em; }
+.show-card strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--ink); font-size: 14px; }
+.show-card em { color: var(--ink); }
+.show-card em:empty { display: none; }
+.show-card:hover strong { background: var(--accent); }
+.museum-status + .show-grid:empty { display: none; }

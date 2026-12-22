@@ -17,7 +17,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos13.0" \
   -o "$APP/Contents/MacOS/Channel" "$ROOT/mac/Channel.swift" "$ROOT/mac/MenuBar.swift"
 
-cp "$ROOT/server.py" "$ROOT/style.css" "$ROOT/arena_archive.py" "$ROOT/publish.py" "$ROOT/r2.py" "$APP/Contents/Resources/"
+cp "$ROOT/server.py" "$ROOT/museums.py" "$ROOT/style.css" "$ROOT/arena_archive.py" "$ROOT/publish.py" "$ROOT/r2.py" "$APP/Contents/Resources/"
 
 "$APP/Contents/MacOS/Channel" --make-icon "$BUILD/AppIcon.iconset"
 iconutil -c icns -o "$APP/Contents/Resources/AppIcon.icns" "$BUILD/AppIcon.iconset"

@@ -13,12 +13,14 @@ import sqlite3
 import subprocess
 import threading
 import time
-import unicodedata
 from email.parser import BytesParser
 from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
+
+import museums
+from museums import fold
 
 ROOT = Path(__file__).parent
 DATABASE = Path(os.getenv("ARENA_DATABASE", ROOT / "archive.db"))
@@ -34,6 +36,8 @@ HUB_URL = "https://www.innercity-life.com"
 # How a channel lays out its blocks; the first is the default.
 BLOCK_VIEWS = ("large", "small", "stack", "abc")
 SEARCH_PAGE = 60
+# MoMA's list is an 80 MB download, so only the Mac keeps it. Next to the thumbnails: a cache too.
+MUSEUMS = museums.Museums(None if ONLINE else museums.Collection(THUMBS.parent / "moma.db"))
 
 
 def esc(value: object) -> str:
@@ -42,16 +46,6 @@ def esc(value: object) -> str:
 
 def title_markup(value: object) -> str:
     return esc(value).replace("_", "_<wbr>")
-
-
-# Letters that don't split into a plain letter and an accent, spelled out for searching.
-UNDECOMPOSED = str.maketrans({"ø": "o", "æ": "ae", "œ": "oe", "đ": "d", "ð": "d", "ł": "l", "þ": "th", "ı": "i"})
-
-
-def fold(value: object) -> str:
-    """Text for matching: no case and no accents, so "moller" finds "Møller"."""
-    text = unicodedata.normalize("NFKD", str(value or "").casefold())
-    return "".join(char for char in text if not unicodedata.combining(char)).translate(UNDECOMPOSED)
 
 
 def search_archive(connection: sqlite3.Connection, query: str) -> tuple[list[sqlite3.Row], list[sqlite3.Row], dict[int, list[tuple[int, str]]]]:
@@ -749,6 +743,80 @@ document.addEventListener('keydown', (event) => {
 </script>"""
 
 
+# Artworks from museums on the search page: loaded after the archive's own results, opened
+# in the post modal, and saved to a channel from there.
+MUSEUM_SCRIPT = r"""<script>
+const showResults = document.getElementById('show-results');
+if (showResults) {
+  const status = showResults.querySelector('.museum-status');
+  const grid = showResults.querySelector('.show-grid');
+  const more = showResults.querySelector('.museum-more');
+  fetch(`/show-search?${new URLSearchParams({ q: showResults.dataset.query })}`).then((response) => response.json()).then((answer) => {
+    status.textContent = answer.status;
+    grid.innerHTML = answer.cards;
+    more.hidden = grid.children.length <= 12;
+    more.textContent = `SHOW ALL ${grid.children.length}`;
+    more.addEventListener('click', () => { grid.classList.add('is-open'); more.hidden = true; });
+  }).catch(() => { status.textContent = 'Could not reach Contemporary Art Library. Check the internet connection and search again.'; });
+}
+const museumResults = document.getElementById('museum-results');
+const loadMuseums = async (page = 1, tries = 0) => {
+  const status = museumResults.querySelector('.museum-status');
+  try {
+    const response = await fetch(`/museum-search?${new URLSearchParams({ q: museumResults.dataset.query, page })}`);
+    if (!response.ok) throw new Error();
+    const answer = await response.json();
+    if (page === 1) museumResults.querySelector('.museum-artists').innerHTML = answer.artists;
+    const grid = museumResults.querySelector('.block-grid');
+    if (page === 1) grid.innerHTML = answer.cards; else grid.insertAdjacentHTML('beforeend', answer.cards);
+    status.textContent = answer.status;
+    const more = museumResults.querySelector('.museum-more');
+    more.hidden = !answer.more;
+    more.disabled = false;
+    more.onclick = () => { more.disabled = true; loadMuseums(page + 1); };
+    // MoMA's list is still downloading: look again until it's there, unless you've gone on.
+    if (answer.waiting && page === 1 && tries < 40) setTimeout(() => { if (modal.hidden && more.onclick) loadMuseums(1, tries + 1); else setTimeout(() => loadMuseums(1, tries + 1), 5000); }, 5000);
+  } catch (error) {
+    status.textContent = 'Could not reach the museums. Check the internet connection and search again.';
+    museumResults.querySelector('.museum-more').disabled = false;
+  }
+};
+if (museumResults) loadMuseums();
+// Under an opened museum work: choose a channel to save it to.
+const museumSaver = (block) => {
+  const form = document.createElement('form');
+  form.className = 'museum-save';
+  if (readOnly) return form;
+  form.innerHTML = `<label>SAVE TO <select required aria-label='Channel'><option value=''>Choose a channel</option></select></label><button type='submit'>SAVE</button><p role='status'></p>`;
+  const select = form.querySelector('select');
+  const status = form.querySelector('p');
+  form.addEventListener('keydown', (event) => { if (event.key !== 'Escape') event.stopPropagation(); });
+  fetch('/api/channels').then((response) => response.json()).then(({ channels }) => {
+    for (const channel of channels) select.append(new Option(channel.title || channel.slug || 'Untitled channel', channel.id));
+    const last = sessionStorage.getItem('museum-channel');
+    if (last && channels.some((channel) => String(channel.id) === last)) select.value = last;
+  }).catch(() => { status.textContent = 'Could not load your channels.'; });
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = form.querySelector('button');
+    button.disabled = true;
+    status.textContent = 'Saving…';
+    try {
+      const response = await fetch('/save-artwork', { method: 'POST', body: new URLSearchParams({ key: block.dataset.museum, channel_id: select.value }) });
+      const answer = await response.json();
+      status.textContent = answer.message;
+      if (answer.saved) {
+        sessionStorage.setItem('museum-channel', select.value);
+        block.querySelector('.museum-saved').innerHTML = answer.saved;
+      }
+    } catch (error) { status.textContent = 'Could not save. Try again.'; }
+    button.disabled = false;
+  });
+  return form;
+};
+</script>"""
+
+
 def layout(title: str, body: str, query: str = "") -> str:
     return f"""<!doctype html><html lang='en'><head><meta charset='utf-8'>
 <meta name='viewport' content='width=device-width,initial-scale=1'>
@@ -818,7 +886,8 @@ const openBlock = (block) => {{
     download.textContent = 'DOWNLOAD ↓';
     clone.querySelector('.block-visual').append(download);
   }}
-  clone.append(titleEditor(block, clone), linkEditor(block), noteEditor(block, clone));
+  if (block.dataset.museum) clone.append(museumSaver(block));
+  else clone.append(titleEditor(block, clone), linkEditor(block), noteEditor(block, clone));
   showClone(clone);
   // The grid thumbnail shows instantly; the full image replaces it once decoded.
   const image = clone.querySelector('img[data-full]');
@@ -1054,7 +1123,7 @@ if (liveSearch) {{
     if (channelCount) channelCount.textContent = `${{visible}} of ${{total}} channels`;
   }});
 }}
-</script>{ZOOM_SCRIPT}{SEARCH_SCRIPT}{SELECTION_SCRIPT}{CHANNEL_SCRIPT}</body></html>"""
+</script>{ZOOM_SCRIPT}{SEARCH_SCRIPT}{MUSEUM_SCRIPT}{SELECTION_SCRIPT}{CHANNEL_SCRIPT}</body></html>"""
 
 
 def db():
@@ -1125,6 +1194,50 @@ def insert_block(connection: sqlite3.Connection, channel_id: int, kind: str, tit
     connection.execute("INSERT INTO blocks (id, type, title, content, description, author_name, author_slug, source_url, created_at, updated_at, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (block_id, kind, title, content, "", "Local archive", "local", source, now, now, json.dumps({"local": True, "created_at": now})))
     append_block(connection, channel_id, block_id)
     return block_id
+
+
+def insert_file(connection: sqlite3.Connection, channel_id: int, data: bytes, content_type: str, filename: str, title: str, description: str = "", source: str = "") -> int:
+    """Keeps a file in the archive and makes its block: an image, or an attachment."""
+    block_id = local_id(connection, "blocks")
+    digest = hashlib.sha1(data).hexdigest()[:12]
+    stored = re.sub(r"[^A-Za-z0-9._-]", "_", filename)
+    if not Path(stored).suffix:
+        stored += mimetypes.guess_extension(content_type) or ".bin"
+    stored = f"local-{abs(block_id)}-{digest}-{stored}"
+    folder = ASSETS / "channels" / str(channel_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / stored).write_bytes(data)
+    now = timestamp()
+    raw = json.dumps({"local": True, "filename": filename, "created_at": now})
+    connection.execute("INSERT INTO blocks (id, type, title, content, description, author_name, author_slug, source_url, created_at, updated_at, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (block_id, "image" if content_type.startswith("image/") else "attachment", title, "", description, "Local archive", "local", source, now, now, raw))
+    connection.execute("INSERT INTO assets VALUES (?, ?, ?, ?, ?, ?)", (block_id, str(Path("assets") / "channels" / str(channel_id) / stored), "", content_type, len(data), "available"))
+    append_block(connection, channel_id, block_id)
+    return block_id
+
+
+def saved_in(connection: sqlite3.Connection, page: str) -> str:
+    """Links to the channels that already hold the museum work with this page."""
+    rows = connection.execute("SELECT DISTINCT c.id, c.title, c.slug FROM blocks b JOIN channel_blocks cb ON cb.block_id = b.id JOIN channels c ON c.id = cb.channel_id WHERE b.source_url = ? ORDER BY lower(c.title)", (page,)).fetchall()
+    links = "".join(f"<a href='/channel/{row['id']}'>{title_markup(row['title'] or row['slug'] or 'Untitled channel')}</a>" for row in rows)
+    return f"<span>IN</span>{links}" if links else ""
+
+
+def museum_card(work: museums.Work, saved: str) -> str:
+    """A museum's artwork as a block. Its pictures come from the museum until it's saved."""
+    title = work.title or "Untitled"
+    # One artist links to all their works; a long list of names doesn't.
+    artist = f"<a href='/search?q={quote(work.artist, safe='')}'>{esc(work.artist)}</a>" if work.artist and "," not in work.artist else esc(work.artist or ("Group exhibition" if work.key.startswith("cal:") else "Unknown artist"))
+    details = " · ".join(part for part in (work.year, work.medium) if part)
+    return (f"<article class='block museum-work' data-type='image' data-museum='{esc(work.key)}' data-source='{esc(work.page)}'><div class='block-visual'>"
+            f"<img src='{esc(museums.picture_address(work.thumb))}' data-full='{esc(museums.picture_address(work.image))}' alt='{esc(title)}' loading='lazy' decoding='async' referrerpolicy='no-referrer'></div>"
+            f"<div class='block-meta'><span>{esc(work.museum).upper()}</span><a href='{esc(work.page)}' target='_blank' rel='noreferrer'>SOURCE ↗</a></div>"
+            f"<p class='museum-artist'>{artist}</p><h3>{esc(title)}</h3><p class='museum-details'>{esc(details)}</p><p class='block-channels museum-saved'>{saved}</p></article>")
+
+
+def show_card(show: museums.Show) -> str:
+    label = "CONTEMPORARY ART DAILY" if show.daily else "CONTEMPORARY ART LIBRARY"
+    return (f"<a class='show-card' href='/exhibition/{esc(show.slug)}'><span class='show-picture'><img src='{esc(show.thumb)}' alt='' loading='lazy' decoding='async' referrerpolicy='no-referrer'></span>"
+            f"<span class='show-label'>{label}</span><strong>{esc(show.artist or 'Group exhibition')}</strong><em>{esc(show.title)}</em><span>{esc(', '.join(part for part in (show.venue, show.year) if part))}</span></a>")
 
 
 def block_from_text(text: str) -> tuple[str, str, str, str]:
@@ -1416,6 +1529,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.search(parsed.query)
             elif path.startswith("/channel/"):
                 self.channel(int(path.rsplit("/", 1)[1]))
+            elif path.startswith("/museum-picture/"):
+                self.museum_picture(path.split("/", 2)[2])
+            elif path == "/show-search":
+                self.show_search(parsed.query)
+            elif path.startswith("/exhibition/"):
+                self.exhibition(path.split("/", 2)[2])
+            elif path == "/museum-search":
+                self.museum_search(parsed.query)
             elif path == "/api/channels":
                 self.channels_json()
             else:
@@ -1446,6 +1567,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.create_block(values)
             elif self.path == "/add-block":
                 self.add_block(values)
+            elif self.path == "/save-artwork":
+                self.save_artwork(values)
             elif self.path == "/create-category":
                 self.create_category(values)
             elif self.path == "/remove-block":
@@ -1585,6 +1708,195 @@ class Handler(BaseHTTPRequestHandler):
         title = form_value(values, "title")[:300]
         connection = db()
         set_block_title(connection, block_id, title)
+        connection.commit()
+        connection.close()
+        self.send_response(204)
+        self.end_headers()
+
+    def set_source(self, values: dict[str, list[str]]) -> None:
+        block_id = int(form_value(values, "block_id"))
+        link = form_value(values, "source_url")[:2000]
+        if link and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", link):
+            link = "https://" + link
+        connection = db()
+        if not connection.execute("SELECT 1 FROM blocks WHERE id = ?", (block_id,)).fetchone():
+            raise ValueError("block not found")
+        connection.execute("UPDATE blocks SET source_url = ? WHERE id = ?", (link, block_id))
+        connection.commit()
+        connection.close()
+        self.send_json({"source_url": link})
+
+    def set_note(self, values: dict[str, list[str]]) -> None:
+        block_id = int(form_value(values, "block_id"))
+        note = values.get("note", [""])[0].strip()[:2000]
+        connection = db()
+        if not connection.execute("SELECT 1 FROM blocks WHERE id = ?", (block_id,)).fetchone():
+            raise ValueError("block not found")
+        connection.execute("UPDATE blocks SET note = ? WHERE id = ?", (note, block_id))
+        connection.commit()
+        connection.close()
+        self.send_response(204)
+        self.end_headers()
+
+    def connect_block(self, values: dict[str, list[str]]) -> None:
+        channel_id = int(form_value(values, "channel_id"))
+        block_id = int(form_value(values, "block_id"))
+        connection = db()
+        require_channel(connection, channel_id)
+        if not connection.execute("SELECT 1 FROM blocks WHERE id = ?", (block_id,)).fetchone():
+            raise ValueError("block not found")
+        append_block(connection, channel_id, block_id)
+        connection.commit()
+        connection.close()
+        self.send_response(204)
+        self.end_headers()
+
+    def connect_channel(self, values: dict[str, list[str]]) -> None:
+        source_id = int(form_value(values, "source_id"))
+        channel_id = int(form_value(values, "channel_id"))
+        if source_id == channel_id:
+            raise ValueError("a channel cannot contain itself")
+        connection = db()
+        require_channel(connection, channel_id)
+        # Nested channels are 'channel' blocks that link to the channel page.
+        append_block(connection, channel_id, channel_block(connection, source_id))
+        connection.commit()
+        connection.close()
+        self.send_response(204)
+        self.end_headers()
+
+    def rename_blocks(self, values: dict[str, list[str]]) -> None:
+        block_ids = form_ids(values, "block_ids")
+        titles = batch_titles(form_value(values, "title"), len(block_ids), form_value(values, "numbered") == "1")
+        connection = db()
+        for block_id, title in zip(block_ids, titles):
+            set_block_title(connection, block_id, title)
+        connection.commit()
+        connection.close()
+        self.send_json({"titles": titles})
+
+    def move_blocks(self, values: dict[str, list[str]]) -> None:
+        """Move blocks to another channel, or to a new one that can sit inside this channel."""
+        channel_id = int(form_value(values, "channel_id"))
+        block_ids = form_ids(values, "block_ids")
+        keep = form_value(values, "keep") == "1"
+        new_title = form_value(values, "new_title")
+        connection = db()
+        channel = require_channel(connection, channel_id)
+        if new_title:
+            target_id = insert_channel(connection, new_title, channel["category"])
+        else:
+            target_id = int(form_value(values, "target_id"))
+            require_channel(connection, target_id)
+            if target_id == channel_id:
+                raise ValueError("the blocks are already in this channel")
+        marks = ",".join("?" * len(block_ids))
+        rows = connection.execute(f"SELECT block_id, position FROM channel_blocks WHERE channel_id = ? AND block_id IN ({marks})", [channel_id] + block_ids).fetchall()
+        positions = {row["block_id"]: row["position"] for row in rows}
+        # A channel can't be moved into itself.
+        moved = [block_id for block_id in block_ids if block_id in positions and linked_channel(connection, block_id) != target_id]
+        for block_id in moved:
+            append_block(connection, target_id, block_id)
+        if not keep:
+            connection.executemany("DELETE FROM channel_blocks WHERE channel_id = ? AND block_id = ?", [(channel_id, block_id) for block_id in moved])
+        if new_title and form_value(values, "nest") == "1":
+            # The new channel takes the place of the first block that went into it.
+            first = min((positions[block_id] for block_id in moved), default=None) if not keep else None
+            append_block(connection, channel_id, channel_block(connection, target_id), first)
+        connection.execute("UPDATE channels SET updated_at = ? WHERE id IN (?, ?)", (timestamp(), channel_id, target_id))
+        connection.commit()
+        connection.close()
+        self.send_json({"channel_id": target_id, "moved": len(moved)})
+
+    def delete_blocks(self, values: dict[str, list[str]]) -> None:
+        """Take blocks out of a channel. A block no other channel holds is deleted with its file."""
+        channel_id = int(form_value(values, "channel_id"))
+        block_ids = form_ids(values, "block_ids")
+        connection = db()
+        for block_id in block_ids:
+            connection.execute("DELETE FROM channel_blocks WHERE channel_id = ? AND block_id = ?", (channel_id, block_id))
+            cleanup_block(connection, block_id)
+        connection.commit()
+        connection.close()
+        self.send_json({"deleted": len(block_ids)})
+
+    def rename_channels(self, values: dict[str, list[str]]) -> None:
+        channel_ids = form_ids(values, "channel_ids")
+        titles = batch_titles(form_value(values, "title"), len(channel_ids), form_value(values, "numbered") == "1")
+        connection = db()
+        for channel_id, title in zip(channel_ids, titles):
+            require_channel(connection, channel_id)
+            set_channel_title(connection, channel_id, title)
+        connection.commit()
+        connection.close()
+        self.send_json({"titles": titles})
+
+    def move_channels(self, values: dict[str, list[str]]) -> None:
+        """Nest channels inside another channel, or inside a new one."""
+        channel_ids = form_ids(values, "channel_ids")
+        new_title = form_value(values, "new_title")
+        connection = db()
+        for channel_id in channel_ids:
+            require_channel(connection, channel_id)
+        if new_title:
+            target_id = insert_channel(connection, new_title)
+        else:
+            target_id = int(form_value(values, "target_id"))
+            require_channel(connection, target_id)
+        for channel_id in channel_ids:
+            if channel_id != target_id:
+                append_block(connection, target_id, channel_block(connection, channel_id))
+        connection.execute("UPDATE channels SET updated_at = ? WHERE id = ?", (timestamp(), target_id))
+        connection.commit()
+        connection.close()
+        self.send_json({"channel_id": target_id})
+
+    def merge_channels(self, values: dict[str, list[str]]) -> None:
+        channel_ids = form_ids(values, "channel_ids")
+        if len(channel_ids) < 2:
+            raise ValueError("choose at least two channels to merge")
+        title = form_value(values, "title")
+        if not title:
+            raise ValueError("channel name cannot be empty")
+        connection = db()
+        merged_id = merge_channel_rows(connection, channel_ids, title, form_value(values, "keep") == "1")
+        connection.commit()
+        connection.close()
+        self.send_json({"channel_id": merged_id})
+
+    def delete_channels(self, values: dict[str, list[str]]) -> None:
+        channel_ids = form_ids(values, "channel_ids")
+        connection = db()
+        for channel_id in channel_ids:
+            delete_channel_rows(connection, channel_id)
+        connection.commit()
+        connection.close()
+        self.send_json({"deleted": len(channel_ids)})
+
+    def upload_file(self, body: bytes, images_only: bool) -> None:
+        content_type = self.headers.get("Content-Type", "")
+        if not content_type.startswith("multipart/form-data"):
+            raise ValueError("image upload must use multipart form data")
+        message = BytesParser(policy=email_policy).parsebytes(f"Content-Type: {content_type}\r\n\r\n".encode() + body)
+        fields = {part.get_param("name", header="content-disposition"): part for part in message.iter_parts()}
+        channel_id = int((fields["channel_id"].get_content() if "channel_id" in fields else "0").strip() or "0")
+        image = fields.get("image") or fields.get("file")
+        if image is None or image.get_filename() is None:
+            raise ValueError("file missing")
+        upload_name = image.get_filename()
+        image_type = image.get_content_type() if image.get_content_type() != "application/octet-stream" else mimetypes.guess_type(upload_name)[0] or "application/octet-stream"
+        is_image = image_type.startswith("image/")
+        if images_only and not is_image:
+            raise ValueError("only image files are supported")
+        source = fields["source_url"].get_content().strip() if "source_url" in fields else ""
+        connection = db()
+        if not connection.execute("SELECT 1 FROM channels WHERE id = ?", (channel_id,)).fetchone():
+            raise ValueError("channel not found")
+        data = image.get_payload(decode=True) or b""
+        if not data:
+            raise ValueError("image file is empty")
+        name = Path(upload_name or "Untitled image").name
+        insert_file(connection, channel_id, data, image_type, name, name, source=source)
         connection.commit()
         connection.close()
         self.send_response(204)
@@ -1936,14 +2248,12 @@ class Handler(BaseHTTPRequestHandler):
             return f"{number} {word}{'' if number == 1 else 's'}"
 
         if not query:
-            summary = "Type an artist, an artwork or a channel name in the search field."
+            summary = "Type an artist, an artwork or a channel name. You get what you have saved, then works from museums."
         elif not channels and not blocks:
-            summary = "No matches."
+            summary = "Nothing in the archive."
         else:
             summary = f"{counted(len(channels), 'channel')}, {counted(len(blocks), 'block')}."
         body = f"<section class='hero compact'><p class='eyebrow'>SEARCH</p><h1 class='search-title'>{esc(query) or 'Search archive'}</h1><p>{summary}</p></section>"
-        if query and not channels and not blocks:
-            body += "<div class='notice'>Nothing matches every word. Try fewer or shorter words.</div>"
         if cards and page == 1:
             body += f"<h2 class='search-heading'>CHANNELS</h2><section class='channel-grid'>{cards}</section>"
         if grid:
@@ -1953,7 +2263,111 @@ class Handler(BaseHTTPRequestHandler):
                 return f"<a href='/search?q={quote(query, safe='')}&amp;page={number}'>{label}</a>" if 1 <= number <= pages else ""
 
             body += f"<nav class='search-pages' aria-label='Result pages'>{link(page - 1, '← PREVIOUS')}<span>PAGE {page} OF {pages}</span>{link(page + 1, 'NEXT →')}</nav>"
+        if query:
+            body += f"<section id='show-results' data-query='{esc(query)}'><h2 class='search-heading'>EXHIBITIONS</h2><p class='museum-status' role='status'>Searching Contemporary Art Library and Contemporary Art Daily…</p><div class='show-grid'></div><button class='museum-more' type='button' hidden></button></section>"
+            body += f"<section id='museum-results' data-query='{esc(query)}'><h2 class='search-heading'>FROM MUSEUMS</h2><p class='museum-status' role='status'>Searching museums…</p><nav class='museum-artists' aria-label='Artists'></nav><section class='block-grid'></section><button class='museum-more' type='button' hidden>MORE</button></section>"
         self.send_html(layout(f"Search: {query}" if query else "Search", body, query))
+
+    def museum_picture(self, path: str) -> None:
+        url = museums.chicago_picture(path)
+        if not url:
+            self.send_error(404)
+            return
+        try:
+            data, content_type = museums.download(url)
+        except (OSError, ValueError):
+            self.send_error(502)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, max-age=604800")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def show_search(self, query_string: str) -> None:
+        query = parse_qs(query_string).get("q", [""])[0].strip()[:200]
+        try:
+            shows = MUSEUMS.shows(query)
+        except (OSError, ValueError, LookupError, TypeError):
+            self.send_json({"cards": "", "status": "Contemporary Art Library didn't answer. Search again in a moment."})
+            return
+        status = f"{len(shows)} exhibition{'' if len(shows) == 1 else 's'} with pictures." if shows else "No exhibitions found."
+        self.send_json({"cards": "".join(show_card(show) for show in shows), "status": status})
+
+    def exhibition(self, slug: str) -> None:
+        """All the pictures Contemporary Art Library has of one exhibition."""
+        if not re.fullmatch(r"[\w-]*\d+", slug, re.ASCII):
+            self.send_error(404)
+            return
+        try:
+            show, pictures, credit = MUSEUMS.show(slug)
+        except (OSError, ValueError, LookupError, TypeError):
+            self.send_html(layout("Exhibition", "<section class='notice'><h1>Could not open the exhibition</h1><p>Contemporary Art Library didn't answer. Go back and try again in a moment.</p></section>"), 502)
+            return
+        connection = sqlite3.connect(f"{DATABASE.resolve().as_uri()}?mode=ro", uri=True)
+        connection.row_factory = sqlite3.Row
+        try:
+            cards = "".join(museum_card(work, saved_in(connection, work.page)) for work in pictures)
+        finally:
+            connection.close()
+        name = show.title or show.artist or "Exhibition"
+        facts = " · ".join(esc(part) for part in (show.venue, show.dates, f"{len(pictures)} pictures") if part)
+        body = f"<section class='hero compact'><p class='eyebrow'>EXHIBITION</p><h1 class='search-title'>{esc(name)}</h1><p>{esc(show.artist) if show.title else ''}</p><p>{facts}</p><p class='block-channels'><a href='{esc(show.page)}' target='_blank' rel='noreferrer'>CONTEMPORARY ART LIBRARY ↗</a></p>{f'<p>{esc(credit)}</p>' if credit else ''}</section>"
+        self.send_html(layout(name, body + f"<section class='block-grid'>{cards}</section>"))
+
+    def museum_search(self, query_string: str) -> None:
+        params = parse_qs(query_string)
+        query = params.get("q", [""])[0].strip()[:200]
+        page = params.get("page", ["1"])[0]
+        page = max(1, int(page)) if page.isdecimal() and len(page) < 7 else 1
+        works, silent, waiting = MUSEUMS.search(query)
+        shown = works[(page - 1) * SEARCH_PAGE:page * SEARCH_PAGE]
+        connection = sqlite3.connect(f"{DATABASE.resolve().as_uri()}?mode=ro", uri=True)
+        connection.row_factory = sqlite3.Row
+        try:
+            cards = "".join(museum_card(work, saved_in(connection, work.page)) for work in shown)
+        finally:
+            connection.close()
+        counts: dict[str, int] = {}
+        for work in works:
+            if work.artist and "," not in work.artist:
+                counts[work.artist] = counts.get(work.artist, 0) + 1
+        top = sorted(counts.items(), key=lambda item: -item[1])[:12]
+        artists = "".join(f"<a href='/search?q={quote(name, safe='')}'>{esc(name)} <span>{number}</span></a>" for name, number in top) if len(top) > 1 else ""
+        status = f"{len(works)} artwork{'' if len(works) == 1 else 's'} with a picture." if works else "No artworks with a picture found."
+        if waiting:
+            status += " Getting MoMA's collection for the first time; its works will appear here in a minute."
+        if silent:
+            status += f" No answer from {', '.join(silent)}."
+        self.send_json({"cards": cards, "artists": artists, "status": status, "waiting": waiting, "more": page * SEARCH_PAGE < len(works)})
+
+    def save_artwork(self, values: dict[str, list[str]]) -> None:
+        """Saves a museum work, with its picture, artist and source, to a channel."""
+        work = MUSEUMS.work(form_value(values, "key"))
+        if not work:
+            self.send_json({"message": "This result has expired. Search again, then save it."})
+            return
+        channel_id = int(form_value(values, "channel_id"))
+        connection = db()
+        try:
+            name = require_channel(connection, channel_id)["title"] or "the channel"
+            if connection.execute("SELECT 1 FROM blocks b JOIN channel_blocks cb ON cb.block_id = b.id WHERE b.source_url = ? AND cb.channel_id = ?", (work.page, channel_id)).fetchone():
+                self.send_json({"message": f"Already in {name}.", "saved": saved_in(connection, work.page)})
+                return
+            try:
+                data, content_type = museums.download(work.image)
+            except (OSError, ValueError):
+                self.send_json({"message": f"{work.museum} didn't send the picture. Try again, or open the source."})
+                return
+            title = f"{work.artist}, {work.title or 'Untitled'}" if work.artist else work.title or "Untitled"
+            title += f" ({work.year})" if work.year else ""
+            description = ". ".join(part.rstrip(".") for part in (work.medium, work.museum) if part)
+            insert_file(connection, channel_id, data, content_type, re.sub(r"\W+", "-", fold(title)).strip("-")[:80], title[:300], description, work.page)
+            connection.commit()
+            self.send_json({"message": f"Saved to {name}.", "saved": saved_in(connection, work.page)})
+        finally:
+            connection.close()
 
 
 def exit_with_parent(parent_pid: int) -> None:

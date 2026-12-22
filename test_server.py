@@ -284,7 +284,7 @@ class SearchTest(ServerTestCase):
             page = self.search(query)
             self.assertIn("Type an artist", page)
             self.assertNotIn("<article", page)
-        self.assertIn("No matches.", self.search("zzz"))
+        self.assertIn("Nothing in the archive.", self.search("zzz"))
 
     def test_results_are_paged(self):
         home = self.channel("Home")

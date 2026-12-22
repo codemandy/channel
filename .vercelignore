@@ -3,6 +3,7 @@
 /*
 !/api
 !/server.py
+!/museums.py
 !/style.css
 !/r2.py
 !/session_token.py
