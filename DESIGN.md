@@ -78,7 +78,8 @@ channel. Their contents are not flattened into the parent channel.
 ### Post Modal
 
 Clicking a block opens a modal with the complete local block content. The modal
-closes through the close control, backdrop, or `Escape`. Source links inside the
+closes through the close control, backdrop, or `Escape`. A zoomed image takes
+the whole window, and `Escape` first returns it to 100%. Source links inside the
 modal open in a new tab.
 
 ### Editing

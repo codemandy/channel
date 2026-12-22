@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+import unicodedata
 from email.parser import BytesParser
 from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,6 +33,7 @@ ONLINE = os.getenv("CHANNEL_ONLINE") == "1"
 HUB_URL = "https://www.innercity-life.com"
 # How a channel lays out its blocks; the first is the default.
 BLOCK_VIEWS = ("large", "small", "stack", "abc")
+SEARCH_PAGE = 60
 
 
 def esc(value: object) -> str:
@@ -40,6 +42,55 @@ def esc(value: object) -> str:
 
 def title_markup(value: object) -> str:
     return esc(value).replace("_", "_<wbr>")
+
+
+# Letters that don't split into a plain letter and an accent, spelled out for searching.
+UNDECOMPOSED = str.maketrans({"ø": "o", "æ": "ae", "œ": "oe", "đ": "d", "ð": "d", "ł": "l", "þ": "th", "ı": "i"})
+
+
+def fold(value: object) -> str:
+    """Text for matching: no case and no accents, so "moller" finds "Møller"."""
+    text = unicodedata.normalize("NFKD", str(value or "").casefold())
+    return "".join(char for char in text if not unicodedata.combining(char)).translate(UNDECOMPOSED)
+
+
+def search_archive(connection: sqlite3.Connection, query: str) -> tuple[list[sqlite3.Row], list[sqlite3.Row], dict[int, list[tuple[int, str]]]]:
+    """(channels, blocks, block id → its channels) where every word of the query appears.
+
+    A block is searched in its name, text, description, note, link and the names of
+    the channels it is in; author_name is the Are.na account, not the artist, so it is
+    left out. Name matches come first. Matching happens here rather than in SQL,
+    which can't ignore accents, so % and _ are ordinary characters.
+    """
+    words = fold(query).split()
+    if not words:
+        return [], [], {}
+    memberships: dict[int, list[tuple[int, str]]] = {}
+    for row in connection.execute("SELECT cb.block_id, c.id, c.title, c.slug FROM channel_blocks cb JOIN channels c ON c.id = cb.channel_id ORDER BY lower(c.title)"):
+        memberships.setdefault(row["block_id"], []).append((row["id"], row["title"] or row["slug"] or "Untitled channel"))
+
+    channels = []
+    for row in connection.execute("SELECT c.*, COUNT(cb.block_id) AS block_count FROM channels c LEFT JOIN channel_blocks cb ON cb.channel_id = c.id GROUP BY c.id ORDER BY lower(c.title)"):
+        title = fold(row["title"] or row["slug"])
+        text = f"{title}\n{fold(row['description'])}"
+        if all(word in text for word in words):
+            channels.append((sum(word not in title for word in words), row))
+
+    blocks = []
+    # Nested-channel blocks are left out: the channel itself is listed above.
+    for row in connection.execute("SELECT b.*, a.path AS asset_path, a.content_type AS asset_content_type FROM blocks b LEFT JOIN assets a ON a.block_id = b.id WHERE b.type != 'channel' ORDER BY COALESCE(b.updated_at, '') DESC, b.id"):
+        title = fold(row["title"])
+        names = fold("\n".join(name for _, name in memberships.get(row["id"], [])))
+        note = row["note"] if "note" in row.keys() else ""
+        link = row["source_url"] or ""
+        text = "\n".join((title, names, fold(row["content"]), fold(row["description"]), fold(note), fold(f"{link}\n{unquote(link)}")))
+        if all(word in text for word in words):
+            blocks.append(((sum(word not in title for word in words), sum(word not in names for word in words)), row))
+
+    # Stable sorts: the SQL order (by name, newest first) stays within each rank.
+    channels.sort(key=lambda item: item[0])
+    blocks.sort(key=lambda item: item[0])
+    return [row for _, row in channels], [row for _, row in blocks], memberships
 
 
 # Select blocks in a channel, or channels on the main page, and act on them together.
@@ -463,15 +514,250 @@ CHANNEL_SCRIPT = r"""<script>
 </script>"""
 
 
-def layout(title: str, body: str) -> str:
+# Zoom and pan the image in the post modal. At 100% it sits in the post as usual; zoomed,
+# its box fills the window and the picture is moved and scaled inside it.
+ZOOM_SCRIPT = r"""<script>
+const modalZoom = (() => {
+  const controls = modal.querySelector('.modal-zoom');
+  const level = controls.querySelector('[data-zoom="reset"]');
+  // Set while zoomed: the image and its box, its size at 100%, its top left corner and scale.
+  let view = null;
+  let pinch = null;
+  let drag = null;
+  let dragged = false;
+  let gestureStart = 1;
+  const pointers = new Map();
+  const picture = () => modalContent.querySelector('.block-visual img');
+  const scaleNow = () => (view ? view.scale : 1);
+  const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+
+  // Where the picture itself is drawn, without the bars object-fit leaves around it.
+  const drawn = (image) => {
+    const box = image.getBoundingClientRect();
+    const fit = Math.min(box.width / image.naturalWidth, box.height / image.naturalHeight);
+    const width = image.naturalWidth * fit;
+    const height = image.naturalHeight * fit;
+    return { left: box.left + (box.width - width) / 2, top: box.top + (box.height - height) / 2, width, height };
+  };
+  // The scale that shows the file pixel for pixel, and the most you can zoom to.
+  const nativeScale = (image) => image.naturalWidth / (view ? view.width : drawn(image).width);
+  const maxScale = (image) => Math.max(8, nativeScale(image));
+
+  // Puts the picture back in the post. Returns false if it was there already.
+  const collapse = () => {
+    level.textContent = '100%';
+    if (!view) return false;
+    view.image.removeAttribute('style');
+    view.stage.classList.remove('zoom-stage', 'zoom-animate');
+    view.spacer.remove();
+    modal.classList.remove('is-zoomed');
+    view = null;
+    return true;
+  };
+  // Back to 100%, forgetting any gesture in progress.
+  const reset = () => {
+    pinch = drag = null;
+    pointers.clear();
+    return collapse();
+  };
+
+  const expand = () => {
+    const image = picture();
+    const start = drawn(image);
+    const stage = image.closest('.block-visual');
+    // Holds the post's height while the picture's box is out of the flow.
+    const spacer = document.createElement('div');
+    spacer.style.height = `${stage.offsetHeight}px`;
+    stage.before(spacer);
+    stage.classList.add('zoom-stage');
+    modal.classList.add('is-zoomed');
+    const box = stage.getBoundingClientRect();
+    view = { image, stage, spacer, width: start.width, height: start.height, x: start.left - box.left, y: start.top - box.top, scale: 1 };
+    image.style.width = `${view.width}px`;
+    image.style.height = `${view.height}px`;
+    apply(false);
+    image.getBoundingClientRect(); // lays out the starting position, so a transition begins there
+  };
+
+  // Keeps the picture inside the window when it's smaller, and covering it when it's larger.
+  const apply = (animate) => {
+    const spaceX = view.stage.clientWidth - view.width * view.scale;
+    const spaceY = view.stage.clientHeight - view.height * view.scale;
+    view.x = clamp(view.x, Math.min(0, spaceX), Math.max(0, spaceX));
+    view.y = clamp(view.y, Math.min(0, spaceY), Math.max(0, spaceY));
+    view.stage.classList.toggle('zoom-animate', animate);
+    view.image.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+    level.textContent = `${Math.round(view.scale * 100)}%`;
+  };
+
+  // Zooms so the point of the picture under (clientX, clientY) stays there.
+  const zoomTo = (scale, clientX, clientY, animate = false) => {
+    const image = picture();
+    if (!image || !image.naturalWidth) return;
+    const next = Math.min(scale, maxScale(image));
+    if (next <= 1.001) { collapse(); return; }
+    if (!view) {
+      // From 100% the point is kept on the picture, so it can't be zoomed away.
+      const start = drawn(image);
+      clientX = clamp(clientX, start.left, start.left + start.width);
+      clientY = clamp(clientY, start.top, start.top + start.height);
+      expand();
+    }
+    const box = view.stage.getBoundingClientRect();
+    const ratio = next / view.scale;
+    view.x = clientX - box.left - (clientX - box.left - view.x) * ratio;
+    view.y = clientY - box.top - (clientY - box.top - view.y) * ratio;
+    view.scale = next;
+    apply(animate);
+  };
+  const zoomBy = (factor) => zoomTo(scaleNow() * factor, window.innerWidth / 2, window.innerHeight / 2, true);
+
+  // A click goes between 100% and the file's own pixels (2x for a small one), centred on the click.
+  const toggle = (clientX, clientY) => {
+    const image = picture();
+    if (view) { reset(); return; }
+    if (!image.naturalWidth) return;
+    const start = drawn(image);
+    const u = clamp((clientX - start.left) / start.width, 0, 1);
+    const v = clamp((clientY - start.top) / start.height, 0, 1);
+    const native = nativeScale(image);
+    expand();
+    view.scale = Math.min(native > 1.2 ? native : 2, maxScale(image));
+    view.x = view.stage.clientWidth / 2 - u * view.width * view.scale;
+    view.y = view.stage.clientHeight / 2 - v * view.height * view.scale;
+    apply(true);
+  };
+
+  const refresh = () => { controls.hidden = !picture(); };
+
+  controls.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-zoom]');
+    if (!button) return;
+    if (button.dataset.zoom === 'in') zoomBy(1.5);
+    else if (button.dataset.zoom === 'out') zoomBy(1 / 1.5);
+    else reset();
+  });
+  modalContent.addEventListener('click', (event) => {
+    const onImage = event.target.closest('.block-visual img');
+    if (!onImage && !(view && view.stage.contains(event.target))) return;
+    // Also stops the source link around the picture from opening.
+    event.preventDefault();
+    event.stopPropagation();
+    if (!dragged) toggle(event.clientX, event.clientY);
+    dragged = false;
+  });
+  // A preview that can't load removes itself, and the buttons go with it.
+  modalContent.addEventListener('error', () => setTimeout(() => { if (view && !view.image.isConnected) reset(); refresh(); }), true);
+  modalContent.addEventListener('dragstart', (event) => { if (event.target.closest('.block-visual img')) event.preventDefault(); });
+
+  // One pointer drags a zoomed picture, two fingers pinch it.
+  const spread = () => {
+    const [a, b] = [...pointers.values()];
+    return { distance: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  };
+  modalContent.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || !(event.target.closest('.block-visual img') || (view && view.stage.contains(event.target)))) return;
+    if (event.isPrimary) { pointers.clear(); dragged = false; }
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size === 2) {
+      drag = null;
+      dragged = true;
+      pinch = { ...spread(), scale: scaleNow() };
+    } else {
+      drag = { x: event.clientX, y: event.clientY, lastX: event.clientX, lastY: event.clientY };
+    }
+  });
+  window.addEventListener('pointermove', (event) => {
+    const point = pointers.get(event.pointerId);
+    if (!point) return;
+    point.x = event.clientX;
+    point.y = event.clientY;
+    if (pinch && pointers.size === 2) {
+      const now = spread();
+      if (view) { view.x += now.x - pinch.x; view.y += now.y - pinch.y; }
+      zoomTo(pinch.scale * now.distance / pinch.distance, now.x, now.y);
+      pinch = { distance: pinch.distance, scale: pinch.scale, x: now.x, y: now.y };
+    } else if (drag) {
+      if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 4) dragged = true;
+      if (view && dragged) {
+        view.x += event.clientX - drag.lastX;
+        view.y += event.clientY - drag.lastY;
+        apply(false);
+      }
+      drag.lastX = event.clientX;
+      drag.lastY = event.clientY;
+    }
+  });
+  const release = (event) => {
+    if (!pointers.delete(event.pointerId)) return;
+    if (pointers.size < 2) pinch = null;
+    drag = null;
+    // The finger left after a pinch carries on dragging.
+    const [rest] = pointers.values();
+    if (rest) drag = { x: rest.x, y: rest.y, lastX: rest.x, lastY: rest.y };
+  };
+  window.addEventListener('pointerup', release);
+  window.addEventListener('pointercancel', release);
+
+  // Trackpad pinch (Chrome, Firefox) and ctrl or ⌘ with the wheel zoom; the wheel alone pans when zoomed.
+  modal.addEventListener('wheel', (event) => {
+    const zooming = event.ctrlKey || event.metaKey;
+    if (!picture() || (!zooming && !view)) return;
+    event.preventDefault();
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1;
+    if (zooming) {
+      zoomTo(scaleNow() * Math.exp(-clamp(event.deltaY * unit, -30, 30) * 0.01), event.clientX, event.clientY);
+    } else {
+      view.x -= event.deltaX * unit;
+      view.y -= event.deltaY * unit;
+      apply(false);
+    }
+  }, { passive: false });
+  // Trackpad pinch in Safari and the Mac app. Touch screens pinch through the pointer events above.
+  for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+    modal.addEventListener(type, (event) => {
+      if (!picture()) return;
+      event.preventDefault();
+      if (pointers.size) return;
+      if (type === 'gesturestart') gestureStart = scaleNow();
+      else if (type === 'gesturechange') zoomTo(gestureStart * event.scale, event.clientX, event.clientY);
+    });
+  }
+  document.addEventListener('keydown', (event) => {
+    if (modal.hidden || !picture() || event.metaKey || event.ctrlKey || event.target.closest('input, textarea, select, [contenteditable]')) return;
+    if (event.key === '+' || event.key === '=') zoomBy(1.5);
+    else if (event.key === '-') zoomBy(1 / 1.5);
+    else if (event.key === '0') reset();
+    else return;
+    event.preventDefault();
+  });
+  window.addEventListener('resize', reset);
+  return { reset, refresh };
+})();
+</script>"""
+
+
+# "/" jumps to the search field in the top bar.
+SEARCH_SCRIPT = r"""<script>
+document.addEventListener('keydown', (event) => {
+  if (event.key !== '/' || event.metaKey || event.ctrlKey || !modal.hidden || document.querySelector('dialog[open]') || event.target.closest('input, textarea, select, [contenteditable]')) return;
+  event.preventDefault();
+  const field = document.getElementById('global-search');
+  field.focus();
+  field.select();
+});
+</script>"""
+
+
+def layout(title: str, body: str, query: str = "") -> str:
     return f"""<!doctype html><html lang='en'><head><meta charset='utf-8'>
 <meta name='viewport' content='width=device-width,initial-scale=1'>
 <title>{esc(title)} · CHANNEL</title><link rel='stylesheet' href='/style.css'></head>
-<body><header class='topbar'><a class='wordmark' href='/'>CHANNEL</a><nav class='main-nav'><a href='/'>CHANNEL</a>{f"<a href='{HUB_URL}'>INNERCITY ↗</a>" if ONLINE else ""}<button class='update-button' id='update-button' type='button' hidden>CHECK FOR UPDATES</button></nav></header>
+<body><header class='topbar'><a class='wordmark' href='/'>CHANNEL</a><form class='top-search' method='get' action='/search' role='search'><label class='sr-only' for='global-search'>Search artists and artworks</label><input id='global-search' name='q' type='search' value='{esc(query)}' placeholder='Search artists, artworks  /' autocomplete='off'></form><nav class='main-nav'><a href='/'>CHANNEL</a>{f"<a href='{HUB_URL}'>INNERCITY ↗</a>" if ONLINE else ""}<button class='update-button' id='update-button' type='button' hidden>CHECK FOR UPDATES</button></nav></header>
 <main>{body}</main><div class='modal' id='post-modal' hidden role='dialog' aria-modal='true' aria-label='Post detail'>
 <div class='modal-backdrop' data-close-modal></div><section class='modal-panel'>
 <button class='modal-close' type='button' data-close-modal aria-label='Close post'>CLOSE ×</button>
-<div class='modal-zoom' aria-label='Image zoom'><button type='button' data-zoom='out'>−</button><button type='button' data-zoom='reset'>100%</button><button type='button' data-zoom='in'>+</button></div>
+<div class='modal-zoom' role='group' aria-label='Image zoom' hidden><button type='button' data-zoom='out'>−</button><button type='button' data-zoom='reset' title='Reset zoom' aria-live='polite'>100%</button><button type='button' data-zoom='in'>+</button></div>
 <div id='modal-content'></div></section></div>
 <script>
 // Update button: only inside the Mac app, which answers through window.channelUpdate.
@@ -495,60 +781,7 @@ if (updateButton && appBridge) {{
 const readOnly = {'true' if READ_ONLY else 'false'};
 const modal = document.getElementById('post-modal');
 const modalContent = document.getElementById('modal-content');
-let modalScale = 1;
-let modalPanX = 0;
-let modalPanY = 0;
-let panStartX = 0;
-let panStartY = 0;
-let panOriginX = 0;
-let panOriginY = 0;
-let isPanning = false;
-let justPanned = false;
-const applyZoom = () => {{ const image = modalContent.querySelector('.block-visual img'); if (image) image.style.transform = `translate(${{modalPanX}}px, ${{modalPanY}}px) scale(${{modalScale}})`; }};
-modalContent.addEventListener('pointerdown', (event) => {{
-  const image = event.target.closest('.block-visual img');
-  if (!image || modalScale <= 1) return;
-  image.draggable = false;
-  isPanning = true;
-  justPanned = false;
-  panStartX = event.clientX;
-  panStartY = event.clientY;
-  panOriginX = modalPanX;
-  panOriginY = modalPanY;
-  image.setPointerCapture(event.pointerId);
-  event.preventDefault();
-}});
-modalContent.addEventListener('dragstart', (event) => {{
-  if (event.target.closest('.block-visual img')) event.preventDefault();
-}});
-modalContent.addEventListener('pointermove', (event) => {{
-  if (!isPanning) return;
-  if (Math.abs(event.clientX - panStartX) > 3 || Math.abs(event.clientY - panStartY) > 3) justPanned = true;
-  modalPanX = panOriginX + event.clientX - panStartX;
-  modalPanY = panOriginY + event.clientY - panStartY;
-  applyZoom();
-}});
-modalContent.addEventListener('pointerup', () => {{ isPanning = false; setTimeout(() => {{ justPanned = false; }}, 250); }});
-modalContent.addEventListener('pointercancel', () => {{ isPanning = false; justPanned = false; }});
-modalContent.addEventListener('click', (event) => {{
-  const image = event.target.closest('.block-visual img');
-  if (!image || justPanned) return;
-  event.preventDefault();
-  event.stopPropagation();
-  modalScale = modalScale > 1 ? 1 : 2;
-  if (modalScale === 1) {{ modalPanX = 0; modalPanY = 0; }}
-  applyZoom();
-}});
-document.addEventListener('click', (event) => {{
-  const zoom = event.target.closest('[data-zoom]');
-  if (!zoom) return;
-  if (zoom.dataset.zoom === 'in') modalScale = Math.min(3, modalScale + .25);
-  if (zoom.dataset.zoom === 'out') modalScale = Math.max(.5, modalScale - .25);
-  if (zoom.dataset.zoom === 'reset') {{ modalScale = 1; modalPanX = 0; modalPanY = 0; }}
-  if (modalScale <= 1) {{ modalPanX = 0; modalPanY = 0; }}
-  applyZoom();
-}});
-const closeModal = () => {{ modalContent.querySelector(':focus')?.blur(); modal.hidden = true; modalContent.replaceChildren(); document.body.classList.remove('modal-open'); }};
+const closeModal = () => {{ modalZoom.reset(); modalContent.querySelector(':focus')?.blur(); modal.hidden = true; modalContent.replaceChildren(); document.body.classList.remove('modal-open'); }};
 document.addEventListener('click', (event) => {{
   const close = event.target.closest('[data-close-modal]');
   if (close) {{ closeModal(); return; }}
@@ -691,11 +924,9 @@ window.channelAt = (x, y) => {{
 }};
 const visibleBlocks = () => [...document.querySelectorAll('main .block')].filter((block) => block.offsetParent !== null);
 const showClone = (clone) => {{
+  modalZoom.reset();
   modalContent.replaceChildren(clone);
-  modalScale = 1;
-  modalPanX = 0;
-  modalPanY = 0;
-  applyZoom();
+  modalZoom.refresh();
   modal.hidden = false;
   document.body.classList.add('modal-open');
   modal.querySelector('.modal-close').focus();
@@ -707,7 +938,8 @@ const stepModal = (direction) => {{
 }};
 document.addEventListener('keydown', (event) => {{
   if (modal.hidden) return;
-  if (event.key === 'Escape') closeModal();
+  // Escape undoes the zoom first, then closes.
+  if (event.key === 'Escape' && !modalZoom.reset()) closeModal();
   if (event.key === 'ArrowRight') {{ event.preventDefault(); stepModal(1); }}
   if (event.key === 'ArrowLeft') {{ event.preventDefault(); stepModal(-1); }}
 }});
@@ -822,7 +1054,7 @@ if (liveSearch) {{
     if (channelCount) channelCount.textContent = `${{visible}} of ${{total}} channels`;
   }});
 }}
-</script>{SELECTION_SCRIPT}{CHANNEL_SCRIPT}</body></html>"""
+</script>{ZOOM_SCRIPT}{SEARCH_SCRIPT}{SELECTION_SCRIPT}{CHANNEL_SCRIPT}</body></html>"""
 
 
 def db():
@@ -1064,7 +1296,7 @@ def selection_bar(kind: str) -> str:
     return f"<div class='selection-bar' id='selection-bar' data-kind='{kind}' hidden><span class='selection-count' id='selection-count' aria-live='polite'>0 SELECTED</span><button type='button' data-batch='all'>SELECT ALL</button><button type='button' data-batch='rename' data-needs='1'>RENAME</button><button type='button' data-batch='move' data-needs='1'>MOVE TO…</button>{merge}<button type='button' class='danger' data-batch='delete' data-needs='1'>DELETE</button><button type='button' data-batch='done'>DONE</button></div><dialog class='batch-dialog' id='batch-dialog'><form id='batch-form' method='dialog'></form></dialog>"
 
 
-def block_card(row: sqlite3.Row) -> str:
+def block_card(row: sqlite3.Row, extra: str = "") -> str:
     asset = row["asset_path"]
     kind = esc(row["type"]).upper()
     source_value = esc(row["source_url"])
@@ -1097,7 +1329,7 @@ def block_card(row: sqlite3.Row) -> str:
     if "parent_channel_id" in row.keys() and not READ_ONLY:
         remove = f"<form class='block-remove' method='post' action='/remove-block'><input type='hidden' name='channel_id' value='{row['parent_channel_id']}'><input type='hidden' name='block_id' value='{row['id']}'><button type='submit'>REMOVE</button></form>"
         draggable = f" draggable='true' data-draggable-block data-select-id='{row['id']}'"
-    return f"<article class='block' data-type='{esc(row['type'])}' data-block-id='{row['id']}'{source_attribute}{download}{draggable}><div class='block-visual'>{visual}{remove}</div><div class='block-meta'><span>{kind}</span><span>{esc(row['author_name'])}</span>{source}</div><h3>{title_markup(row['title'])}</h3>{note_markup}</article>"
+    return f"<article class='block' data-type='{esc(row['type'])}' data-block-id='{row['id']}'{source_attribute}{download}{draggable}><div class='block-visual'>{visual}{remove}</div><div class='block-meta'><span>{kind}</span><span>{esc(row['author_name'])}</span>{source}</div><h3>{title_markup(row['title'])}</h3>{note_markup}{extra}</article>"
 
 
 def abc_grid(blocks: list[sqlite3.Row]) -> str:
@@ -1181,7 +1413,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/view":
                 self.view(parsed.query)
             elif path == "/search":
-                self.search(parse_qs(parsed.query).get("q", [""])[0])
+                self.search(parsed.query)
             elif path.startswith("/channel/"):
                 self.channel(int(path.rsplit("/", 1)[1]))
             elif path == "/api/channels":
@@ -1614,7 +1846,7 @@ class Handler(BaseHTTPRequestHandler):
         sort_tabs = f"<a class='{('active' if sort == 'abc' else '')}' href='/view?sort=abc&direction={next_abc_direction}{favorites_param}'>A–Z {abc_arrow}</a><a class='{('active' if sort == 'newest' else '')}' href='/view?sort=newest&direction=desc{favorites_param}'>NEWEST</a>"
         favorite_links = "".join(f"<a href='/channel/{row['id']}'>{title_markup(row['title'] or row['slug'])}</a>" for row in favorites) or "<em>Star a channel to pin it here</em>"
         category_links = "".join(f"<a class='{('active' if row['name'] == category else '')}' href='/?sort=category&direction=asc&category={quote(row['name'])}'>{esc(row['name'])}</a>" for row in categories) or "<em>No categories yet</em>"
-        search = "<form method='get' action='/search' role='search' class='search-form'><label class='sr-only' for='archive-search'>Search archive</label><input id='archive-search' name='q' type='search' placeholder='Search archive' autocomplete='off'><button type='submit'>SEARCH</button></form>"
+        search = "<form method='get' action='/search' role='search' class='search-form'><label class='sr-only' for='archive-search'>Search archive</label><input id='archive-search' name='q' type='search' placeholder='Filter channels' autocomplete='off'><button type='submit'>SEARCH</button></form>"
         # Online every channel is a favorite, so ALL/FAVORITES has nothing to choose between.
         show_nav = "" if ONLINE else f"<nav class='view-tabs'>{show_tabs}</nav>"
         controls = f"<div class='view-line'>{show_nav}<p class='view-label'>SORT</p><nav class='view-tabs'>{sort_tabs}</nav><p class='view-label channel-count' id='channel-count'>{len(channels)} channels</p>{select_button('channels')}{search}</div>"
@@ -1672,14 +1904,56 @@ class Handler(BaseHTTPRequestHandler):
         body = f"{heading}{category_picker}{toolbar}<section class='block-grid' data-view='{block_view}' data-drop-channel='{channel_id}' data-select-kind='blocks'>{grid or empty}</section>{selection_bar('blocks')}{drag_shelf}{delete_dialog}"
         self.send_html(layout(channel["title"], body))
 
-    def search(self, query: str) -> None:
-        connection = db()
-        term = f"%{query}%"
-        rows = connection.execute("SELECT DISTINCT b.*, a.path AS asset_path, a.content_type AS asset_content_type FROM blocks b LEFT JOIN assets a ON a.block_id = b.id LEFT JOIN channel_blocks cb ON cb.block_id = b.id WHERE b.title LIKE ? OR b.content LIKE ? OR b.description LIKE ? OR b.author_name LIKE ? OR b.source_url LIKE ? ORDER BY b.updated_at DESC", (term, term, term, term, term)).fetchall() if query else []
-        connection.close()
-        grid = "".join(block_card(row) for row in rows)
-        empty = '<div class="notice">No matching blocks.</div>'
-        self.send_html(layout("Search", f"<section class='hero compact'><p class='eyebrow'>SEARCH</p><h1>{esc(query) or 'Search archive'}</h1><p>{len(rows)} matching blocks.</p></section><section class='block-grid'>{grid or empty}</section>"))
+    def search(self, query_string: str) -> None:
+        params = parse_qs(query_string)
+        query = params.get("q", [""])[0].strip()[:200]
+        page = params.get("page", ["1"])[0]
+        page = int(page) if page.isdecimal() and len(page) < 7 else 1
+        # Opened read-only: searching never changes or migrates the archive.
+        connection = sqlite3.connect(f"{DATABASE.resolve().as_uri()}?mode=ro", uri=True)
+        connection.row_factory = sqlite3.Row
+        try:
+            channels, blocks, memberships = search_archive(connection, query)
+        finally:
+            connection.close()
+        pages = max(1, -(-len(blocks) // SEARCH_PAGE))
+        page = min(max(page, 1), pages)
+
+        def channels_of(block_id: int) -> str:
+            links = "".join(f"<a href='/channel/{channel_id}'>{title_markup(name)}</a>" for channel_id, name in memberships.get(block_id, []))
+            return f"<p class='block-channels'><span>IN</span>{links}</p>" if links else ""
+
+        def favorite(row: sqlite3.Row) -> str:
+            return "★ " if "favorite" in row.keys() and row["favorite"] else ""
+
+        def category(row: sqlite3.Row) -> str:
+            return (row["category"] if "category" in row.keys() else "") or ""
+
+        cards = "".join(f"<a class='channel-card' href='/channel/{row['id']}'><span class='eyebrow'>{favorite(row)}{esc(category(row) or 'UNCATEGORIZED').upper()} · {row['block_count']} BLOCKS</span><h2>{title_markup(row['title'] or row['slug'])}</h2><p>{esc(row['description'])}</p></a>" for row in channels)
+        grid = "".join(block_card(row, channels_of(row["id"])) for row in blocks[(page - 1) * SEARCH_PAGE:page * SEARCH_PAGE])
+
+        def counted(number: int, word: str) -> str:
+            return f"{number} {word}{'' if number == 1 else 's'}"
+
+        if not query:
+            summary = "Type an artist, an artwork or a channel name in the search field."
+        elif not channels and not blocks:
+            summary = "No matches."
+        else:
+            summary = f"{counted(len(channels), 'channel')}, {counted(len(blocks), 'block')}."
+        body = f"<section class='hero compact'><p class='eyebrow'>SEARCH</p><h1 class='search-title'>{esc(query) or 'Search archive'}</h1><p>{summary}</p></section>"
+        if query and not channels and not blocks:
+            body += "<div class='notice'>Nothing matches every word. Try fewer or shorter words.</div>"
+        if cards and page == 1:
+            body += f"<h2 class='search-heading'>CHANNELS</h2><section class='channel-grid'>{cards}</section>"
+        if grid:
+            body += f"<h2 class='search-heading'>BLOCKS</h2><section class='block-grid'>{grid}</section>"
+        if pages > 1:
+            def link(number: int, label: str) -> str:
+                return f"<a href='/search?q={quote(query, safe='')}&amp;page={number}'>{label}</a>" if 1 <= number <= pages else ""
+
+            body += f"<nav class='search-pages' aria-label='Result pages'>{link(page - 1, '← PREVIOUS')}<span>PAGE {page} OF {pages}</span>{link(page + 1, 'NEXT →')}</nav>"
+        self.send_html(layout(f"Search: {query}" if query else "Search", body, query))
 
 
 def exit_with_parent(parent_pid: int) -> None:

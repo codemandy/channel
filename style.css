@@ -20,7 +20,7 @@ main { max-width: 1440px; margin: auto; padding: 0 28px 80px; }.hero { padding: 
 .view-panel .category-form { margin-top: 14px; }
 .view-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; }.search-form { display: flex; gap: 6px; flex: 0 1 280px; }.search-form input { width: 210px; border: 1px solid var(--line); background: transparent; padding: 9px 10px; font: 12px Arial, sans-serif; }.search-form button { border: 1px solid var(--ink); background: transparent; padding: 9px 10px; font: 10px monospace; letter-spacing: .06em; cursor: pointer; }.search-form button:hover { background: var(--accent); }.channel-card[hidden] { display: none; }.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .category-links { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 14px; font: 11px monospace; letter-spacing: .04em; }.category-links a { color: var(--muted); }.category-links a:hover, .category-links a.active { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }.view-controls > .category-links { margin-top: 0; }
-.modal[hidden] { display: none; }.modal { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 24px; }.modal-backdrop { position: absolute; inset: 0; background: rgba(17,17,17,.68); backdrop-filter: blur(8px); }.modal-panel { position: relative; z-index: 1; width: min(860px, 100%); max-height: calc(100vh - 48px); overflow: auto; padding: 42px; background: var(--paper); box-shadow: 0 20px 80px rgba(0,0,0,.25); }.modal-panel .block { cursor: default; max-width: 720px; margin: 0 auto; }.modal-panel .block-visual { max-height: 65vh; overflow: auto; }.modal-panel .block-visual img { max-height: 65vh; object-fit: contain; transform-origin: top center; transition: transform .18s ease; cursor: grab; touch-action: none; user-select: none; -webkit-user-drag: none; }.modal-panel .block-visual img:active { cursor: grabbing; transition: none; }.modal-panel #modal-content { margin-top: 28px; }.modal-close { position: absolute; right: 18px; top: 16px; z-index: 2; border: 0; background: transparent; font: 10px monospace; letter-spacing: .08em; cursor: pointer; }.modal-close:hover { color: var(--muted); }.modal-zoom { position: absolute; left: 18px; top: 14px; z-index: 2; display: flex; gap: 3px; }.modal-zoom button { border: 1px solid var(--line); background: var(--paper); min-width: 30px; padding: 6px; font: 10px monospace; cursor: pointer; }.modal-zoom button:hover { background: var(--accent); }.modal-open { overflow: hidden; }
+.modal[hidden] { display: none; }.modal { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 24px; }.modal-backdrop { position: absolute; inset: 0; background: rgba(17,17,17,.68); backdrop-filter: blur(8px); }.modal-panel { position: relative; z-index: 1; width: min(860px, 100%); max-height: calc(100vh - 48px); overflow: auto; padding: 42px; background: var(--paper); box-shadow: 0 20px 80px rgba(0,0,0,.25); }.modal-panel .block { cursor: default; max-width: 720px; margin: 0 auto; }.modal-panel .block-visual { max-height: 65vh; overflow: auto; }.modal-panel .block-visual img { max-height: 65vh; object-fit: contain; cursor: zoom-in; touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; }.modal-panel #modal-content { margin-top: 28px; }.modal-close { position: absolute; right: 18px; top: 16px; z-index: 2; border: 0; background: transparent; font: 10px monospace; letter-spacing: .08em; cursor: pointer; }.modal-close:hover { color: var(--muted); }.modal-zoom { position: absolute; left: 18px; top: 14px; z-index: 2; display: flex; gap: 3px; }.modal-zoom button { border: 1px solid var(--line); background: var(--paper); min-width: 30px; padding: 6px; font: 10px monospace; cursor: pointer; }.modal-zoom button:hover { background: var(--accent); }.modal-open { overflow: hidden; }
 
 /* View panel: compact labeled rows, text links, accent only on hover */
 .view-panel { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 4px 0; margin-top: -1px; }
@@ -222,3 +222,36 @@ body.is-adding { cursor: progress; }
 .drag-shelf .drop-channel { flex: none; min-height: 0; }
 .drag-shelf .drop-channel strong { margin-top: 6px; }
 @media (max-width: 600px) { .channel-facts { margin-top: 28px; } .toolbar-actions { margin-left: 0; } }
+
+/* Search: the field in the top bar, and the results page. */
+.top-search { flex: 0 1 320px; min-width: 0; margin: 0 16px 0 24px; }
+.topbar .top-search input { display: block; width: 100%; padding: 8px 10px; font: 12px Arial, Helvetica, sans-serif; color: var(--ink); }
+.topbar .top-search input:focus { outline: 0; border-color: var(--ink); }
+.hero h1.search-title { overflow-wrap: anywhere; }
+.search-heading { margin: 40px 0 0; color: var(--muted); font: 700 10px Arial, Helvetica, sans-serif; letter-spacing: .13em; }
+.search-heading + .channel-grid { margin-top: 12px; }
+.search-heading + .block-grid { margin-top: 12px; }
+.block-channels { display: flex; flex-wrap: wrap; gap: 3px 9px; margin: 8px 0 0; font: 10px monospace; letter-spacing: .04em; }
+.block-channels span { color: var(--muted); }
+.block-channels a { text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.block-channels a:hover { background: var(--accent); }
+.search-pages { display: flex; justify-content: center; gap: 24px; margin-top: 28px; font: 10px monospace; letter-spacing: .1em; }
+.search-pages span { color: var(--muted); }
+.search-pages a:hover { background: var(--accent); }
+@media (max-width: 600px) { .top-search { margin: 0 10px; } .main-nav { margin-right: 0; gap: 12px; } .topbar .main-nav a[href="/"] { display: none; } }
+
+/* Zoom in the post modal: once zoomed, the image gets the whole window. */
+.modal-zoom[hidden] { display: none; }
+.modal-zoom [data-zoom="reset"] { min-width: 48px; }
+.modal-panel .block-visual.zoom-stage { position: fixed; inset: 0; z-index: 3; max-height: none; min-height: 0; margin: 0; overflow: hidden; background: var(--paper); touch-action: none; overscroll-behavior: contain; cursor: zoom-out; }
+.zoom-stage :is(.modal-source, .download-block) { position: static; min-height: 0; padding: 0; overflow: visible; background: none; }
+.zoom-stage .download-block > :not(img), .zoom-stage > :is(.modal-download, .block-remove) { display: none; }
+.modal-panel .block-visual.zoom-stage img { position: absolute; left: 0; top: 0; max-width: none; max-height: none; transform-origin: 0 0; cursor: grab; touch-action: none; }
+.modal-panel .block-visual.zoom-stage img:active { cursor: grabbing; }
+.modal-panel .block-visual.zoom-animate img { transition: transform .18s ease; }
+.modal.is-zoomed .modal-zoom, .modal.is-zoomed .modal-close { position: fixed; z-index: 4; }
+.modal.is-zoomed .modal-close { padding: 7px 9px; background: var(--paper); border: 1px solid var(--line); }
+@media (prefers-reduced-motion: reduce) { .modal-panel .block-visual.zoom-animate img { transition: none; } }
+/* A few matching channels shouldn't leave the grid's rule colour showing in the empty cells. */
+.search-heading + .channel-grid { gap: 12px; background: transparent; border: 0; }
+.search-heading + .channel-grid .channel-card { border: 1px solid var(--line); }

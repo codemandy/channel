@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 import tempfile
 import threading
@@ -213,6 +214,106 @@ class ChannelHeaderTest(ServerTestCase):
         self.assertIn("class='channel-toolbar'", page)
         self.assertNotIn("action='/rename-channel'", page)
         self.assertNotIn("ADD LOCAL BLOCK", page)
+
+
+class SearchTest(ServerTestCase):
+    """The top bar's search over channels and blocks."""
+
+    def search(self, query, **params):
+        with urlopen(f"{self.base}/search?{urlencode({'q': query, **params})}") as response:
+            return response.read().decode()
+
+    def found(self, query):
+        """The names of the blocks on the first results page, in order."""
+        return re.findall(r"<h3>(.*?)</h3>", self.search(query))
+
+    def test_ignores_case_and_accents(self):
+        home = self.channel("Studio")
+        for name in ("Møller", "Louise Bourgeois", "Ærø Åse", "Zürich café"):
+            self.block(home, name)
+        for query, name in (("moller", "Møller"), ("MØLLER", "Møller"), ("bourgeois", "Louise Bourgeois"), ("BOURGEOÍS", "Louise Bourgeois"),
+                            ("aero ase", "Ærø Åse"), ("ærø åse", "Ærø Åse"), ("zurich cafe", "Zürich café"), ("zürich café", "Zürich café")):
+            self.assertEqual(self.found(query), [name], query)
+
+    def test_every_word_must_match_somewhere(self):
+        artist = self.channel("Henrik Olesen")
+        self.block(artist, "Collage")
+        self.block(self.channel("Other"), "Collage two")
+        self.assertEqual(self.found("olesen collage"), ["Collage"])
+        self.assertEqual(self.found("olesen sculpture"), [])
+
+    def test_searches_text_note_link_and_description_but_not_the_uploader(self):
+        home = self.channel("Home")
+        block = self.block(home, "a")
+        self.post("/set-note", {"block_id": block, "note": "seen in Malmö"})
+        self.post("/set-source", {"block_id": block, "source_url": "https://example.com/s%C3%B8ren"})
+        connection = server.db()
+        connection.execute("UPDATE blocks SET content = 'bronze', description = 'plaster' WHERE id = ?", (block,))
+        connection.commit()
+        connection.close()
+        for query in ("malmo", "soren", "bronze", "plaster"):
+            self.assertEqual(self.found(query), ["a"], query)
+        self.assertEqual(self.found("local archive"), [])
+
+    def test_name_matches_come_first_and_channels_are_listed_and_linked(self):
+        home = self.channel("Trockel")
+        self.block(home, "Untitled wool")
+        self.block(self.channel("Misc"), "Trockel print")
+        self.assertEqual(self.found("trockel"), ["Trockel print", "Untitled wool"])
+        page = self.search("trockel")
+        self.assertIn("1 channel, 2 blocks.", page)
+        self.assertIn(f"class='channel-card' href='/channel/{home}'", page)
+        self.assertIn(f"<p class='block-channels'><span>IN</span><a href='/channel/{home}'>Trockel</a></p>", page)
+
+    def test_wildcards_are_ordinary_characters(self):
+        home = self.channel("Home")
+        for name in ("100% wool", "1000 wools", "a_b", "axb", "back\\slash"):
+            self.block(home, name)
+        self.assertEqual(self.found("0%"), ["100% wool"])
+        self.assertEqual(self.found("a_b"), ["a_<wbr>b"])
+        self.assertEqual(self.found("\\"), ["back\\slash"])
+
+    def test_the_query_is_escaped(self):
+        page = self.search("'\"><script>alert(1)</script>")
+        self.assertNotIn("<script>alert(1)", page)
+        self.assertIn("value='&#x27;&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;'", page)
+
+    def test_empty_and_unmatched_queries(self):
+        self.block(self.channel("Home"), "a")
+        for query in ("", "   "):
+            page = self.search(query)
+            self.assertIn("Type an artist", page)
+            self.assertNotIn("<article", page)
+        self.assertIn("No matches.", self.search("zzz"))
+
+    def test_results_are_paged(self):
+        home = self.channel("Home")
+        connection = server.db()
+        for number in range(server.SEARCH_PAGE + 5):
+            server.insert_block(connection, home, "text", f"piece {number}", "")
+        connection.commit()
+        connection.close()
+        first, last = self.search("piece"), self.search("piece", page="99")
+        self.assertIn(f"{server.SEARCH_PAGE + 5} blocks.", first)
+        self.assertEqual(first.count("<article"), server.SEARCH_PAGE)
+        self.assertEqual(last.count("<article"), 5)
+        self.assertIn("PAGE 2 OF 2", last)
+
+    def test_read_only_search_leaves_the_database_alone(self):
+        self.block(self.channel("Home"), "Møller")
+        before = server.DATABASE.read_bytes()
+        server.READ_ONLY = True
+        self.addCleanup(setattr, server, "READ_ONLY", False)
+        page = self.search("moller")
+        self.assertIn("<h3>Møller</h3>", page)
+        self.assertNotIn("block-remove' method", page)
+        self.assertEqual(server.DATABASE.read_bytes(), before)
+
+    def test_every_page_has_the_search_field(self):
+        home = self.channel("Home")
+        for path in ("/", f"/channel/{home}", "/search"):
+            with urlopen(self.base + path) as response:
+                self.assertIn("id='global-search'", response.read().decode())
 
 
 if __name__ == "__main__":

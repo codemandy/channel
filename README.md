@@ -16,6 +16,19 @@ python3 server.py
 
 Then open <http://127.0.0.1:8765>.
 
+## Search and zoom
+
+The field in the top bar (press `/`) searches the whole archive: channel names
+and descriptions, and blocks by name, text, description, note, link and the
+names of the channels they're in. Every word has to match, ignoring case and
+accents (`moller` finds `Møller`). Are.na has no artist field, so an artist is
+found where their name is written: usually a channel or block name. Online it
+searches the published favorites only.
+
+In a post, click the image to see it at its own pixels (2x for a small one),
+pinch or ⌘/ctrl-scroll to zoom, and drag or scroll to move around. `+`, `-`
+and `0` work too, and `Escape` zooms out before it closes.
+
 ## Mac app
 
 `mac/build.sh` builds a native app with the free Command Line Tools
