@@ -80,7 +80,7 @@ body.page-drop::after { content: 'DROP TO ADD TO THIS CHANNEL'; position: fixed;
 .letter-heading { grid-column: 1 / -1; margin: 22px 0 4px; padding-bottom: 6px; border-bottom: 1px solid var(--ink); font: 700 18px Arial, Helvetica, sans-serif; letter-spacing: -.02em; }
 .letter-heading:first-child { margin-top: 0; }
 @media (max-width: 600px) { .block-grid[data-view="small"] { columns: 3 100px; column-gap: 8px; } .block-grid:is([data-view="stack"], [data-view="abc"]) { grid-template-columns: 1fr; } }
-.update-button { border: 1px solid var(--line); background: transparent; color: var(--muted); height: 34px; padding: 0 12px; font: inherit; cursor: pointer; }.update-button[data-state="available"] { background: var(--accent); border-color: var(--ink); color: var(--ink); }.update-button[data-state="available"]:hover { background: var(--ink); color: var(--accent); }.update-button[data-state="updating"] { cursor: default; }
+.update-button { display: inline-flex; align-items: center; border: 1px solid var(--line); background: transparent; color: var(--muted); height: 34px; padding: 0 12px; font: inherit; cursor: pointer; }.update-button[data-state="available"] { background: var(--accent); border-color: var(--ink); color: var(--ink); }.update-button[data-state="available"]:hover { background: var(--ink); color: var(--accent); }
 
 /* Selecting blocks and channels for batch actions */
 .select-button { border: 1px solid var(--ink); background: transparent; padding: 10px 12px; font: 10px monospace; letter-spacing: .08em; cursor: pointer; }
@@ -286,3 +286,24 @@ body.is-adding { cursor: progress; }
 .favorite-links a { font-size: 13px; font-weight: 700; letter-spacing: -.02em; overflow-wrap: anywhere; }
 .favorite-links a::before { content: "★ "; font-size: 10px; }
 .favorite-links a:hover { background: var(--accent); }
+
+/* Update page (Mac app only) */
+.update-installed { margin: 32px 0 0; color: var(--muted); font: 700 10px Arial, Helvetica, sans-serif; letter-spacing: .13em; }
+.update-detail { max-width: 520px; margin: 0 0 30px; color: var(--muted); line-height: 1.4; }
+.update-list { max-width: 620px; margin: 0 0 24px; padding: 0; list-style: none; font-size: 14px; line-height: 1.45; }
+.update-list li { padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.update-list li:last-child { border-bottom: 1px solid var(--line); }
+.update-actions { display: flex; gap: 10px; }
+.new-channel.is-quiet { border-color: var(--line); background: transparent; color: var(--ink); }
+.new-channel.is-quiet:hover { background: var(--accent); }
+.update-steps { margin-top: 28px; }
+.update-steps li { display: flex; justify-content: space-between; color: var(--muted); }
+.update-steps li:is([data-state="done"], [data-state="now"], [data-state="failed"]) { color: var(--ink); }
+.update-steps li::after { font: 11px/1.8 monospace; }
+.update-steps li[data-state="done"]::after { content: "DONE"; }
+.update-steps li[data-state="now"]::after { content: "WORKING…"; padding: 0 4px; background: var(--accent); }
+.update-steps li[data-state="failed"]::after { content: "STOPPED"; color: #b91919; }
+.update-log { max-width: 760px; margin-top: 22px; font-size: 13px; }
+.update-log summary { color: var(--muted); cursor: pointer; }
+.update-log pre { max-height: 300px; overflow: auto; padding: 14px; border: 1px solid var(--line); font: 11px/1.5 monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#update-page [hidden] { display: none; }

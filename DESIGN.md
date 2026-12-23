@@ -58,7 +58,8 @@ rather than opening a second nested browsing surface.
 - The favorite channels are links under the tabs, without a label.
 - The menu is in sentence case. Only what is used all the time is visible: the
   form for a new channel opens from its button, and the update button appears
-  only when there is an update.
+  only when there is an update. It opens the Update page: what is new, one
+  button, and the steps with their progress.
 
 ## Components
 

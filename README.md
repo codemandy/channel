@@ -59,19 +59,18 @@ and remembers the folder. Use File › Choose Archive Folder… (⌘O) to switch
 
 ### Updating
 
-Push changes from the Mac where you made them. The button at the top right of
-the archive window checks GitHub when you open the app (at most every 10
-minutes) and when you click it. When there are new commits it turns yellow and
-says how many, and clicking it runs the update. You can also choose
-**CHANNEL › Update CHANNEL…**, or run:
+Push changes from the Mac where you made them. CHANNEL checks GitHub when you
+open the app (at most every 10 minutes). When there are new commits, a yellow
+button at the top right says how many. It opens the **Update** page, which you
+can also reach with **CHANNEL › Update CHANNEL…**. The page lists what is new.
+**Update now** pulls from GitHub, builds and checks the new version while you
+keep working, then restarts CHANNEL (which writes the archive back to iCloud).
+Progress and errors show on the page, and Terminal does not open. If a step
+fails, the installed version stays as it is.
 
-```bash
-./mac/update.sh
-```
-
-It pulls from GitHub, quits CHANNEL (which writes the archive back to iCloud),
-rebuilds, reinstalls and reopens it. It stops if the project folder has
-uncommitted changes.
+The update stops if the project folder has uncommitted changes. The log of the
+last restart is in `~/Library/Application Support/ArenaArchive/update.log`.
+From a terminal, `./mac/update.sh` does the same in one go.
 
 In iCloud mode, each Mac records its build in iCloud Drive › CHANNEL ›
 versions. When you open CHANNEL on a Mac with an older build than your other

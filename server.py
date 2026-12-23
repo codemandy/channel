@@ -882,33 +882,67 @@ const museumSaver = (block) => {
 </script>"""
 
 
+# Filled in by the Mac app through window.channelUpdate, see layout().
+UPDATE_PAGE = """<section id='update-page'><a class='back' href='/'>← BACK</a><div class='channel-heading'><p class='update-installed' data-update='installed'></p><h1>Update</h1><p class='update-detail' data-update='detail' role='status'></p></div>
+<ul class='update-list' data-update='changes'></ul>
+<div class='update-actions'><button type='button' class='new-channel' data-update='start' hidden>Update now</button><button type='button' class='new-channel is-quiet' data-update='check'>Check again</button></div>
+<ol class='update-list update-steps' data-update='steps' hidden></ol>
+<details class='update-log' data-update='details' hidden><summary>Details</summary><pre data-update='log'></pre></details></section>"""
+
+
 def layout(title: str, body: str, query: str = "", action: str = "") -> str:
     """The page around `body`. `action` is a page's own button at the end of the top bar."""
     return f"""<!doctype html><html lang='en'><head><meta charset='utf-8'>
 <meta name='viewport' content='width=device-width,initial-scale=1'>
 <title>{esc(title)} · CHANNEL</title><link rel='stylesheet' href='/style.css'></head>
-<body><header class='topbar'><a class='wordmark' href='/'>CHANNEL</a><form class='top-search' method='get' action='/search' role='search'><label class='sr-only' for='global-search'>Search channels, artists and artworks</label><input id='global-search' name='q' type='search' value='{esc(query)}' placeholder='Search channels, artists, artworks' autocomplete='off'></form><nav class='main-nav'>{f"<a href='{HUB_URL}'>Innercity ↗</a>" if ONLINE else ""}<button class='update-button' id='update-button' type='button' hidden></button>{action}</nav></header>
+<body><header class='topbar'><a class='wordmark' href='/'>CHANNEL</a><form class='top-search' method='get' action='/search' role='search'><label class='sr-only' for='global-search'>Search channels, artists and artworks</label><input id='global-search' name='q' type='search' value='{esc(query)}' placeholder='Search channels, artists, artworks' autocomplete='off'></form><nav class='main-nav'>{f"<a href='{HUB_URL}'>Innercity ↗</a>" if ONLINE else ""}<a class='update-button' id='update-button' href='/update' hidden></a>{action}</nav></header>
 <main>{body}</main><div class='modal' id='post-modal' hidden role='dialog' aria-modal='true' aria-label='Post detail'>
 <div class='modal-backdrop' data-close-modal></div><section class='modal-panel'>
 <button class='modal-close' type='button' data-close-modal aria-label='Close post'>CLOSE ×</button>
 <div class='modal-zoom' role='group' aria-label='Image zoom' hidden><button type='button' data-zoom='out'>−</button><button type='button' data-zoom='reset' title='Reset zoom' aria-live='polite'>100%</button><button type='button' data-zoom='in'>+</button></div>
 <div id='modal-content'></div></section></div>
 <script>
-// Update button: only inside the Mac app, which answers through window.channelUpdate,
-// and only when there is something to update. “Update CHANNEL…” in the CHANNEL menu always works.
+// Update button and page: only inside the Mac app, which answers through window.channelUpdate.
+// The button shows when there is something to update. “Update CHANNEL…” in the CHANNEL menu always opens the page.
 const updateButton = document.getElementById('update-button');
+const updatePage = document.getElementById('update-page');
 const appBridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.channel;
 if (updateButton && appBridge) {{
   window.channelUpdate = (update) => {{
+    const busy = ['updating', 'restarting'].includes(update.state);
     updateButton.dataset.state = update.state;
-    updateButton.hidden = !['available', 'updating'].includes(update.state);
-    updateButton.textContent = update.state === 'updating' ? 'Updating…' : `Update · ${{update.count}} new`;
-    updateButton.title = update.detail || '';
+    updateButton.hidden = !busy && !['available', 'failed'].includes(update.state);
+    updateButton.textContent = busy ? 'Updating…' : update.state === 'failed' ? 'Update stopped' : `Update · ${{update.count}} new`;
+    if (updatePage) showUpdate(update, busy);
   }};
-  updateButton.addEventListener('click', () => {{
-    if (updateButton.dataset.state === 'available') appBridge.postMessage({{ action: 'update' }});
-  }});
+  const part = (name) => updatePage.querySelector(`[data-update="${{name}}"]`);
+  const items = (texts) => texts.map((text) => Object.assign(document.createElement('li'), {{ textContent: text }}));
+  const showUpdate = (update, busy) => {{
+    const failed = update.state === 'failed';
+    part('installed').textContent = update.installed;
+    part('detail').textContent = update.detail;
+    part('changes').replaceChildren(...items(update.changes));
+    part('start').hidden = !failed && (update.state !== 'available' || update.dirty);
+    part('start').textContent = failed ? 'Try again' : 'Update now';
+    part('check').hidden = busy;
+    part('check').disabled = update.state === 'checking';
+    const at = update.state === 'restarting' ? 3 : update.step;
+    const steps = items(['Get the latest code', 'Build the new version', 'Check it', 'Restart']);
+    steps.forEach((step, index) => {{ step.dataset.state = index < at ? 'done' : index > at ? '' : failed ? 'failed' : 'now'; }});
+    part('steps').hidden = !busy && !failed;
+    part('steps').replaceChildren(...steps);
+    part('details').hidden = !update.log;
+    part('log').textContent = update.log;
+    if (failed) part('details').open = true;
+  }};
+  if (updatePage) {{
+    part('start').addEventListener('click', () => appBridge.postMessage({{ action: 'update' }}));
+    part('check').addEventListener('click', () => appBridge.postMessage({{ action: 'check' }}));
+  }}
   appBridge.postMessage({{ action: 'status' }});
+}} else if (updatePage) {{
+  updatePage.querySelector('[data-update="check"]').hidden = true;
+  updatePage.querySelector('[data-update="detail"]').textContent = 'Updates run in the Mac app.';
 }}
 const readOnly = {'true' if READ_ONLY else 'false'};
 const modal = document.getElementById('post-modal');
@@ -1616,6 +1650,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.exhibition(path.split("/", 2)[2])
             elif path == "/museum-search":
                 self.museum_search(parsed.query)
+            elif path == "/update" and not ONLINE:
+                self.send_html(layout("Update", UPDATE_PAGE))
             elif path == "/api/channels":
                 self.channels_json()
             else:

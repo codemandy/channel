@@ -192,12 +192,17 @@ enum AppVersion {
     }
 }
 
-/// What the update button in the page shows.
+/// What the update button and the Update page show.
 struct UpdateStatus: Codable {
-    var state: String  // checking, current, available, error, updating
+    var state: String  // checking, current, available, error, updating, restarting, failed
     var count = 0
     var detail = ""
     var dirty = false
+    var changes: [String] = []
+    var installed = "BUILD \(AppVersion.build) · \(AppVersion.commit.uppercased())"
+    var step = 0
+    var log = ""
+    var busy: Bool { state == "updating" || state == "restarting" }
 }
 
 func runGit(_ arguments: [String], in repo: URL, timeout: TimeInterval = 30) -> (ok: Bool, output: String) {
@@ -239,10 +244,10 @@ func checkForUpdates() -> UpdateStatus {
     guard count > 0 else {
         return UpdateStatus(state: "current", detail: "Build \(AppVersion.build) (\(AppVersion.commit)) is the latest on \(upstream). Checked \(time).", dirty: dirty)
     }
-    let changes = runGit(["log", "--format=• %s", "-8", "\(installed)..@{u}"], in: repo).output
-    var detail = "\(count) new on \(upstream):\n\(changes)"
-    if dirty { detail += "\n\nThe project folder has uncommitted changes. Commit or stash them before updating." }
-    return UpdateStatus(state: "available", count: count, detail: detail, dirty: dirty)
+    let changes = runGit(["log", "--format=%s", "-20", "\(installed)..@{u}"], in: repo).output.components(separatedBy: "\n")
+    let detail = dirty ? "There is a new version, but the project folder has uncommitted changes. Commit and push them (or stash them), then check again."
+        : "There is a new version. CHANNEL builds it here, then restarts. It takes about a minute."
+    return UpdateStatus(state: "available", count: count, detail: detail, dirty: dirty, changes: changes)
 }
 
 struct VersionRecord: Codable {
@@ -554,6 +559,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var updateStatus: UpdateStatus?
     var updateCheckedAt: Date?
     var checkingForUpdates = false
+    var updateOutput = Data()
+    var updateNote: String?  // what happened to the last update, shown after the restart
     lazy var publisher = Publisher { [weak self] in
         guard let self, self.server != nil, !self.readOnly else { return nil }
         if useICloud { return Publisher.Archive(database: Paths.localDB, assets: Paths.cloudAssets, thumbs: Paths.thumbs) }
@@ -565,6 +572,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMenu()
         makeWindow()
+        // update.sh reopens the app with one of these.
+        if CommandLine.arguments.contains("--updated") { updateNote = "Updated. This is the new version." }
+        if CommandLine.arguments.contains("--update-failed") { updateNote = "The update could not be put in place, so this is still the old version." }
         webView.configuration.userContentController.add(self, name: "channel")
         menuBar = MenuBarController(archiveURL: { [weak self] in self?.server?.url },
                                     showArchive: { [weak self] in self?.showArchive(channel: $0) },
@@ -802,43 +812,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     // MARK: Updates
 
-    /// Messages from the page's update button: status (cached for 10 minutes),
-    /// check (always asks GitHub), update (runs mac/update.sh).
+    /// Messages from the update button and the Update page: status (cached for
+    /// 10 minutes), check (always asks GitHub), update (builds and restarts).
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
+        guard message.frameInfo.isMainFrame, let page = message.frameInfo.request.url, isLocal(page),
+              let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
         switch action {
         case "status":
-            if let updateStatus, let updateCheckedAt, Date().timeIntervalSince(updateCheckedAt) < 600 {
+            if let updateStatus, updateStatus.busy || updateStatus.state == "failed" || Date().timeIntervalSince(updateCheckedAt ?? .distantPast) < 600 {
                 sendUpdateStatus(updateStatus)
             } else {
                 refreshUpdateStatus()
             }
         case "check":
+            updateNote = nil
             refreshUpdateStatus()
         case "update":
-            if updateStatus?.dirty == true {
-                showAlert("Commit your changes first", "The project folder has uncommitted changes, so the update would stop. Commit and push them (or stash them), then update.")
-            } else {
-                confirmUpdate()
-            }
+            runUpdate()
         default:
             break
         }
     }
 
     func refreshUpdateStatus() {
-        guard !checkingForUpdates else { return sendUpdateStatus(UpdateStatus(state: "checking")) }
+        if let updateStatus, updateStatus.busy { return sendUpdateStatus(updateStatus) }
+        sendUpdateStatus(UpdateStatus(state: "checking", detail: "Asking GitHub…"))
+        guard !checkingForUpdates else { return }
         checkingForUpdates = true
-        sendUpdateStatus(UpdateStatus(state: "checking"))
         DispatchQueue.global(qos: .utility).async {
-            let status = checkForUpdates()
+            var status = checkForUpdates()
             DispatchQueue.main.async {
                 self.checkingForUpdates = false
-                self.updateStatus = status
+                guard self.updateStatus?.busy != true else { return }
+                if let note = self.updateNote { status.detail = status.state == "current" ? note : note + " " + status.detail }
                 self.updateCheckedAt = Date()
-                self.sendUpdateStatus(status)
+                self.setUpdateStatus(status)
             }
         }
+    }
+
+    func setUpdateStatus(_ status: UpdateStatus) {
+        updateStatus = status
+        sendUpdateStatus(status)
     }
 
     func sendUpdateStatus(_ status: UpdateStatus) {
@@ -853,37 +868,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         alert.addButton(withTitle: "Update Now")
         alert.addButton(withTitle: "Later")
         alert.beginSheetModal(for: window) { [weak self] response in
-            if response == .alertFirstButtonReturn { self?.runUpdate() }
+            guard response == .alertFirstButtonReturn, let self else { return }
+            self.showUpdatePage()
+            self.runUpdate()
         }
     }
 
-    @objc func confirmUpdate() {
-        let alert = NSAlert()
-        alert.messageText = "Update CHANNEL?"
-        alert.informativeText = "CHANNEL quits, pulls the latest version from GitHub, rebuilds and reopens. Terminal shows the progress. This Mac runs build \(AppVersion.build) (\(AppVersion.commit))."
-        alert.addButton(withTitle: "Update")
-        alert.addButton(withTitle: "Cancel")
-        alert.beginSheetModal(for: window) { [weak self] response in
-            if response == .alertFirstButtonReturn { self?.runUpdate() }
-        }
+    @objc func showUpdatePage() {
+        guard let server, window.contentView === webView else { return }
+        webView.load(URLRequest(url: server.url.appendingPathComponent("update")))
+        window.makeKeyAndOrderFront(nil)
     }
 
-    /// Runs mac/update.sh in Terminal. The script quits this app first, so the
-    /// archive is written back to iCloud before the new build replaces it.
+    /// Builds the new version with mac/update.sh while the app stays open, and
+    /// passes its progress to the Update page.
     func runUpdate() {
+        guard updateStatus?.busy != true else { return }
+        updateOutput = Data()
+        updateNote = nil
+        let changes = updateStatus?.changes ?? []
         guard let script = AppVersion.updateScript else {
-            let path = AppVersion.sourcePath?.path ?? "the project folder"
-            return showAlert("Can't find the update script", "Expected mac/update.sh in \(path). Clone the repo there, or run ./mac/update.sh from wherever it lives.")
+            return failUpdate("Can't find mac/update.sh in \(AppVersion.sourcePath?.path ?? "the project folder"). Clone the repo there first.")
         }
-        let terminal = Process()
-        terminal.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        terminal.arguments = ["-a", "Terminal", script.path]
-        do {
-            try terminal.run()
-            sendUpdateStatus(UpdateStatus(state: "updating"))
-        } catch {
-            showAlert("Could not start the update", error.localizedDescription)
+        setUpdateStatus(UpdateStatus(state: "updating", detail: "You can keep using CHANNEL. It restarts when the new version is ready.", changes: changes))
+        let process = Process(), pipe = Pipe()
+        process.executableURL = script
+        process.arguments = ["--build"]
+        var environment = ProcessInfo.processInfo.environment
+        environment["GIT_TERMINAL_PROMPT"] = "0"  // never hang on a password prompt
+        process.environment = environment
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = pipe
+        process.standardError = pipe
+        do { try process.run() } catch { return failUpdate("The update could not start: \(error.localizedDescription)") }
+        // Reads until the script closes its output, so the last lines are never lost.
+        DispatchQueue.global(qos: .userInitiated).async {
+            while case let data = pipe.fileHandleForReading.availableData, !data.isEmpty { DispatchQueue.main.async { self.readUpdateOutput(data) } }
+            process.waitUntilExit()
+            let ok = process.terminationStatus == 0
+            DispatchQueue.main.async { ok ? self.restartIntoUpdate(script) : self.failUpdate("The update stopped. Your current version still works and nothing was replaced.") }
         }
+    }
+
+    func readUpdateOutput(_ data: Data) {
+        guard var status = updateStatus else { return }
+        updateOutput.append(data)
+        while let end = updateOutput.firstIndex(of: 10) {
+            let line = String(decoding: updateOutput[updateOutput.startIndex..<end], as: UTF8.self)
+            updateOutput.removeSubrange(updateOutput.startIndex...end)
+            if line.hasPrefix("@step ") {
+                status.step = Int(line.dropFirst(6)) ?? status.step
+            } else {
+                status.log = String((status.log + line + "\n").suffix(20_000))
+            }
+        }
+        setUpdateStatus(status)
+    }
+
+    func failUpdate(_ message: String) {
+        var status = updateStatus ?? UpdateStatus(state: "failed")
+        status.state = "failed"
+        status.detail = message
+        status.log += String(decoding: updateOutput, as: UTF8.self)
+        updateOutput = Data()
+        setUpdateStatus(status)
+    }
+
+    /// Quits normally, so the archive is written back to iCloud first. A helper
+    /// waits for that, swaps the app and opens it again.
+    func restartIntoUpdate(_ script: URL) {
+        guard var status = updateStatus else { return }
+        status.state = "restarting"
+        status.detail = "Restarting…"
+        setUpdateStatus(status)
+        let log = Paths.support.appendingPathComponent("update.log")
+        fm.createFile(atPath: log.path, contents: nil)
+        let helper = Process()
+        helper.executableURL = script
+        helper.arguments = ["--finish", String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundlePath]
+        let output = FileHandle(forWritingAtPath: log.path) ?? .nullDevice
+        helper.standardInput = FileHandle.nullDevice
+        helper.standardOutput = output
+        helper.standardError = output
+        // Only runs if CHANNEL is still open, so it never quit.
+        helper.terminationHandler = { _ in DispatchQueue.main.async { self.failUpdate("CHANNEL could not restart. Quit it and try again.") } }
+        do { try helper.run() } catch { return failUpdate("The restart could not begin: \(error.localizedDescription)") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { NSApp.terminate(nil) }
     }
 
     // MARK: Periodic sync
@@ -984,7 +1054,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.styleMask.remove(.fullSizeContentView)
         window.contentView = webView
         titleObservation = webView.observe(\.title) { [weak self] _, _ in self?.updateTitle() }
-        if let server { webView.load(URLRequest(url: server.url)) }
+        if let server { webView.load(URLRequest(url: updateNote == nil ? server.url : server.url.appendingPathComponent("update"))) }
     }
 
     /// Finder's right-click › Open With › CHANNEL, and `open -a CHANNEL <file>`:
@@ -1189,7 +1259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let main = NSMenu()
         main.addItem(submenu(appName, [
             item("About \(appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
-            item("Update \(appName)…", #selector(confirmUpdate)),
+            item("Update \(appName)…", #selector(showUpdatePage)),
             .separator(),
             item("Publish Favorites Online", #selector(publishOnline)),
             item("Open channel.innercity-life.com", #selector(openOnline)),

@@ -327,6 +327,17 @@ class SearchTest(ServerTestCase):
         self.assertNotIn("block-remove' method", page)
         self.assertEqual(server.DATABASE.read_bytes(), before)
 
+    def test_update_page_is_only_in_the_mac_app(self):
+        with urlopen(self.base + "/update") as response:
+            page = response.read().decode()
+        for part in ("installed", "detail", "changes", "start", "check", "steps", "log"):
+            self.assertIn(f"data-update='{part}'", page)
+        server.ONLINE = True
+        self.addCleanup(setattr, server, "ONLINE", False)
+        with self.assertRaises(HTTPError) as online:
+            urlopen(self.base + "/update")
+        self.assertEqual(online.exception.code, 404)
+
     def test_every_page_has_the_search_field(self):
         home = self.channel("Home")
         for path in ("/", f"/channel/{home}", "/search"):
